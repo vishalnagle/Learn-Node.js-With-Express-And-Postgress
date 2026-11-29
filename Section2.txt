@@ -1,0 +1,1041 @@
+=====================================================================
+ NODE.JS ROADMAP - SECTION 2: EXPRESS.JS
+=====================================================================
+
+Topics covered:
+  13. Express.js
+  14. Routing
+  15. Middleware
+  16. Request Object
+  17. Response Object
+  18. Error Handling
+
+In Section 1 you built a server with Node's built-in "http" module.
+It works, but it is verbose. Express.js makes the same job much easier.
+
+
+=====================================================================
+13. EXPRESS.JS
+=====================================================================
+
+WHAT IS IT?
+-----------
+Express is a small, fast web framework for Node.js. It sits on top of
+Node's http module and gives you simple tools to build servers and APIs.
+
+ANALOGY
+-------
+Node's http module is like cooking from raw ingredients: you cut,
+measure and mix everything yourself.
+Express is like a meal kit: the ingredients are prepped, and you only
+focus on the recipe (your business logic).
+
+WHY USE EXPRESS?
+----------------
+- Less code than the raw http module
+- Easy routing (different URLs -> different code)
+- Middleware system (reusable steps that run on every request)
+- Huge community, many plugins
+- Used in most real-world Node.js backends
+
+SETUP
+-----
+  mkdir my-app
+  cd my-app
+  npm init -y
+  npm install express
+
+FIRST EXPRESS SERVER
+--------------------
+  // index.js
+  const express = require("express");
+  const app = express();
+  const PORT = 3000;
+
+  app.get("/", (req, res) => {
+    res.send("Hello from Express!");
+  });
+
+  app.listen(PORT, () => {
+    console.log(`Server running on http://localhost:${PORT}`);
+  });
+
+Run it:
+  node index.js
+
+Open http://localhost:3000 in your browser. You will see the message.
+
+LINE BY LINE
+------------
+  const express = require("express");
+      -> Import the Express library.
+
+  const app = express();
+      -> Create an Express application. "app" is your server object.
+
+  app.get("/", handler);
+      -> When someone sends a GET request to "/", run the handler.
+
+  (req, res) => { ... }
+      -> The handler. "req" = incoming request, "res" = outgoing response.
+
+  app.listen(PORT, callback);
+      -> Start the server and listen for requests on that port.
+
+COMPARISON WITH RAW NODE
+------------------------
+Raw Node http:
+  const http = require("http");
+  http.createServer((req, res) => {
+    if (req.url === "/" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("Hello");
+    } else {
+      res.writeHead(404);
+      res.end("Not found");
+    }
+  }).listen(3000);
+
+Express:
+  app.get("/", (req, res) => res.send("Hello"));
+
+Express handles the URL and method checking, the headers, and the 404
+for you.
+
+USING ES MODULES (optional)
+---------------------------
+If you add  "type": "module"  in package.json, you can write:
+  import express from "express";
+instead of require(). Both styles work. This file uses require().
+
+TIP: Auto-restart during development
+------------------------------------
+  node --watch index.js
+(Node 18+ restarts the server every time you save a file.)
+Or use nodemon:  npm install -D nodemon   then   npx nodemon index.js
+
+
+=====================================================================
+14. ROUTING
+=====================================================================
+
+WHAT IS IT?
+-----------
+Routing means deciding WHICH code runs for WHICH request.
+A request has two main parts that decide the route:
+  1. HTTP method (GET, POST, PUT, PATCH, DELETE)
+  2. URL path (/users, /products/5, ...)
+
+ANALOGY
+-------
+Think of a hotel reception desk. Based on what a guest asks
+("book a room", "order food", "check out"), the receptionist sends
+them to the right department. Routes do the same for requests.
+
+BASIC SYNTAX
+------------
+  app.METHOD(PATH, HANDLER)
+
+  app.get("/users", (req, res) => {
+    res.send("List of users");
+  });
+
+  app.post("/users", (req, res) => {
+    res.send("Create a user");
+  });
+
+  app.put("/users/1", (req, res) => {
+    res.send("Replace user 1");
+  });
+
+  app.patch("/users/1", (req, res) => {
+    res.send("Update part of user 1");
+  });
+
+  app.delete("/users/1", (req, res) => {
+    res.send("Delete user 1");
+  });
+
+WHAT EACH HTTP METHOD MEANS (CRUD)
+----------------------------------
+  GET     -> Read data           (Read)
+  POST    -> Create new data     (Create)
+  PUT     -> Replace whole item  (Update)
+  PATCH   -> Update part of item (Update)
+  DELETE  -> Remove data         (Delete)
+
+ROUTE PARAMETERS  (dynamic parts of the URL)
+--------------------------------------------
+Use a colon ":" to mark a changing value.
+
+  app.get("/users/:id", (req, res) => {
+    const userId = req.params.id;
+    res.send(`You asked for user ${userId}`);
+  });
+
+  GET /users/42   ->  "You asked for user 42"
+  GET /users/abc  ->  "You asked for user abc"
+
+Multiple parameters:
+  app.get("/users/:userId/posts/:postId", (req, res) => {
+    const { userId, postId } = req.params;
+    res.json({ userId, postId });
+  });
+
+  GET /users/5/posts/9  ->  { "userId": "5", "postId": "9" }
+
+NOTE: Params are always STRINGS. Convert if you need a number:
+  const id = Number(req.params.id);
+
+QUERY STRINGS  (the part after "?")
+-----------------------------------
+  app.get("/search", (req, res) => {
+    const { q, page } = req.query;
+    res.json({ q, page });
+  });
+
+  GET /search?q=laptop&page=2
+  ->  { "q": "laptop", "page": "2" }
+
+PARAMS vs QUERY - when to use which?
+  Params : identify a specific resource       -> /users/42
+  Query  : filter, sort, search, paginate     -> /users?role=admin&page=2
+
+app.all() AND app.use()
+-----------------------
+  app.all("/secret", handler)   -> matches ALL methods on that path
+  app.use("/api", handler)      -> matches any path STARTING with /api
+                                   (mostly used for middleware / routers)
+
+404 - ROUTE NOT FOUND
+---------------------
+Put this AFTER all your routes (order matters!):
+  app.use((req, res) => {
+    res.status(404).json({ message: "Route not found" });
+  });
+
+ORDER MATTERS
+-------------
+Express checks routes from top to bottom and runs the FIRST match.
+  app.get("/users/:id", ...);   // matches /users/new too!
+  app.get("/users/new", ...);   // never reached
+
+Fix: put the specific route first.
+  app.get("/users/new", ...);
+  app.get("/users/:id", ...);
+
+EXPRESS ROUTER  (organizing routes in files)
+--------------------------------------------
+As your app grows, don't put everything in index.js.
+Create separate route files using express.Router().
+
+  // routes/users.js
+  const express = require("express");
+  const router = express.Router();
+
+  router.get("/", (req, res) => {
+    res.json([{ id: 1, name: "Amit" }, { id: 2, name: "Riya" }]);
+  });
+
+  router.get("/:id", (req, res) => {
+    res.json({ id: req.params.id });
+  });
+
+  router.post("/", (req, res) => {
+    res.status(201).json({ message: "User created" });
+  });
+
+  module.exports = router;
+
+  // index.js
+  const express = require("express");
+  const userRoutes = require("./routes/users");
+
+  const app = express();
+  app.use("/users", userRoutes);   // all routes get the /users prefix
+
+  app.listen(3000);
+
+Result:
+  GET  /users       -> list users
+  GET  /users/5     -> one user
+  POST /users       -> create user
+
+SUGGESTED FOLDER STRUCTURE
+--------------------------
+  my-app/
+  |-- index.js
+  |-- routes/
+  |     |-- users.js
+  |     |-- products.js
+  |-- controllers/      (functions that hold the logic)
+  |-- middleware/
+  |-- package.json
+
+Route chaining (same path, multiple methods):
+  router.route("/:id")
+    .get(getUser)
+    .put(updateUser)
+    .delete(deleteUser);
+
+
+=====================================================================
+15. MIDDLEWARE
+=====================================================================
+
+WHAT IS IT?
+-----------
+Middleware is a function that runs BETWEEN the request arriving and the
+response being sent. It can:
+  - Read or change the request / response
+  - End the request (send a response)
+  - Pass control to the next middleware using next()
+
+ANALOGY
+-------
+Airport security. You (the request) pass through several checkpoints:
+  ticket check -> ID check -> baggage scan -> boarding gate
+Each checkpoint can let you pass (next) or stop you (send a response).
+
+SYNTAX
+------
+  function myMiddleware(req, res, next) {
+    // do something
+    next();   // go to the next middleware / route handler
+  }
+
+THREE ARGUMENTS:
+  req   -> the request
+  res   -> the response
+  next  -> function that says "I'm done, continue"
+
+IMPORTANT: If you don't call next() and don't send a response, the
+request will hang forever (browser keeps loading).
+
+EXAMPLE 1: Logger
+-----------------
+  const logger = (req, res, next) => {
+    console.log(`${req.method} ${req.url}`);
+    next();
+  };
+
+  app.use(logger);   // runs for EVERY request
+
+  app.get("/", (req, res) => res.send("Home"));
+
+Console output on GET /:  "GET /"
+
+REQUEST FLOW
+------------
+  Request
+     |
+  [ Middleware 1 ]  -> next()
+     |
+  [ Middleware 2 ]  -> next()
+     |
+  [ Route handler ] -> res.send()
+     |
+  Response
+
+TYPES OF MIDDLEWARE
+-------------------
+1) APPLICATION-LEVEL (runs for all or many routes)
+     app.use(logger);
+     app.use("/api", logger);          // only paths starting with /api
+
+2) ROUTE-LEVEL (runs for one route only)
+     const checkAdmin = (req, res, next) => {
+       if (req.query.role !== "admin") {
+         return res.status(403).json({ message: "Admins only" });
+       }
+       next();
+     };
+
+     app.get("/admin", checkAdmin, (req, res) => {
+       res.send("Welcome, admin");
+     });
+
+3) ROUTER-LEVEL (attached to an express.Router)
+     router.use(logger);
+
+4) BUILT-IN MIDDLEWARE (comes with Express)
+     express.json()          -> parse JSON request bodies
+     express.urlencoded()    -> parse HTML form bodies
+     express.static()        -> serve static files (images, css, html)
+
+5) THIRD-PARTY MIDDLEWARE (installed with npm)
+     cors      -> allow requests from other domains
+     morgan    -> better request logging
+     helmet    -> security headers
+     cookie-parser, multer (file upload), etc.
+
+6) ERROR-HANDLING MIDDLEWARE (4 arguments - see Topic 18)
+
+THE MOST IMPORTANT ONE: express.json()
+--------------------------------------
+Without it, req.body is undefined for JSON requests.
+
+  app.use(express.json());
+
+  app.post("/users", (req, res) => {
+    console.log(req.body);        // { name: "Amit", age: 25 }
+    res.status(201).json(req.body);
+  });
+
+For HTML form data, also add:
+  app.use(express.urlencoded({ extended: true }));
+
+SERVING STATIC FILES
+--------------------
+  app.use(express.static("public"));
+
+A file at public/logo.png is available at http://localhost:3000/logo.png
+
+THIRD-PARTY EXAMPLE
+-------------------
+  npm install cors morgan
+
+  const cors = require("cors");
+  const morgan = require("morgan");
+
+  app.use(cors());
+  app.use(morgan("dev"));   // logs: GET / 200 3.2 ms
+
+ORDER MATTERS (very important)
+------------------------------
+Middleware runs in the order you write it.
+
+  app.use(express.json());   // 1st - parse body
+  app.use(logger);           // 2nd
+  app.use("/users", userRoutes);   // 3rd - routes
+  app.use(notFound);         // 4th - 404
+  app.use(errorHandler);     // last - errors
+
+If you put express.json() AFTER your routes, req.body will be undefined
+inside them.
+
+MODIFYING THE REQUEST (passing data between middleware)
+-------------------------------------------------------
+  const addTime = (req, res, next) => {
+    req.requestTime = new Date().toISOString();
+    next();
+  };
+
+  app.use(addTime);
+
+  app.get("/", (req, res) => {
+    res.send(`Request time: ${req.requestTime}`);
+  });
+
+This is exactly how authentication works later: a middleware verifies
+the token and sets req.user for the next handlers.
+
+AUTH-STYLE EXAMPLE (preview of Section 4)
+-----------------------------------------
+  const auth = (req, res, next) => {
+    const token = req.headers.authorization;
+    if (!token) {
+      return res.status(401).json({ message: "No token provided" });
+    }
+    req.user = { id: 1, name: "Amit" };   // pretend we decoded the token
+    next();
+  };
+
+  app.get("/profile", auth, (req, res) => {
+    res.json(req.user);
+  });
+
+REMEMBER: use "return" before res.status(...).json(...) when you stop
+early, so the code below doesn't run too.
+
+
+=====================================================================
+16. REQUEST OBJECT  (req)
+=====================================================================
+
+WHAT IS IT?
+-----------
+"req" holds everything the client sent to your server: the URL, the
+method, headers, body, parameters, and more.
+
+ANALOGY
+-------
+The request is a letter received at the post office. The envelope has
+the address and sender (URL, headers), and inside is the message (body).
+
+MOST USED PROPERTIES
+--------------------
+
+1) req.params   -> values from the URL path
+     app.get("/users/:id", (req, res) => {
+       console.log(req.params.id);
+     });
+
+2) req.query    -> values after "?" in the URL
+     // GET /products?category=shoes&sort=price
+     console.log(req.query.category);   // "shoes"
+     console.log(req.query.sort);       // "price"
+
+3) req.body     -> data sent in the request body (POST/PUT/PATCH)
+     // needs app.use(express.json())
+     app.post("/login", (req, res) => {
+       const { email, password } = req.body;
+       res.json({ email });
+     });
+
+4) req.headers  -> HTTP headers (lowercase keys)
+     console.log(req.headers["content-type"]);
+     console.log(req.headers.authorization);
+     console.log(req.headers["user-agent"]);
+
+   Shortcut:  req.get("Content-Type")
+
+5) req.method   -> "GET", "POST", ...
+6) req.url      -> "/users?id=5"  (path + query)
+7) req.path     -> "/users"       (path only)
+8) req.originalUrl -> full original URL (useful inside routers)
+9) req.hostname -> "localhost"
+10) req.ip      -> client IP address
+11) req.protocol -> "http" or "https"
+12) req.cookies -> cookies (needs cookie-parser package)
+13) req.file / req.files -> uploaded files (needs multer, Section 5)
+
+COMPLETE EXAMPLE
+----------------
+  app.use(express.json());
+
+  app.post("/users/:id/comments", (req, res) => {
+    res.json({
+      method: req.method,
+      path: req.path,
+      params: req.params,
+      query: req.query,
+      body: req.body,
+      contentType: req.get("Content-Type"),
+    });
+  });
+
+Test with curl:
+  curl -X POST "http://localhost:3000/users/7/comments?lang=en" \
+       -H "Content-Type: application/json" \
+       -d '{"text":"Nice post"}'
+
+Response:
+  {
+    "method": "POST",
+    "path": "/users/7/comments",
+    "params": { "id": "7" },
+    "query": { "lang": "en" },
+    "body": { "text": "Nice post" },
+    "contentType": "application/json"
+  }
+
+QUICK TABLE: where does the data come from?
+-------------------------------------------
+  Data location            Property
+  ------------------------ ------------------
+  /users/:id               req.params
+  ?page=2&limit=10         req.query
+  JSON / form body         req.body
+  HTTP headers             req.headers
+  Cookies                  req.cookies
+
+COMMON MISTAKES
+---------------
+- req.body is undefined  -> you forgot app.use(express.json())
+- Using a number from params without converting (it's a string)
+- Trusting user input without validation (see Validation in Section 5)
+
+TOOLS TO TEST YOUR API
+----------------------
+- Postman or Insomnia (GUI apps)
+- VS Code extension "REST Client" or "Thunder Client"
+- curl in the terminal
+
+
+=====================================================================
+17. RESPONSE OBJECT  (res)
+=====================================================================
+
+WHAT IS IT?
+-----------
+"res" is how you send data back to the client. Every request must end
+with exactly ONE response.
+
+ANALOGY
+-------
+The reply letter you send back. You decide the status ("approved",
+"rejected"), the format, and the content.
+
+MOST USED METHODS
+-----------------
+
+1) res.send(data)
+     Sends text, HTML, a Buffer, or even an object/array.
+       res.send("Hello");
+       res.send("<h1>Hello</h1>");
+
+2) res.json(data)       <- the one you'll use most in APIs
+     Sends JSON and sets Content-Type: application/json automatically.
+       res.json({ id: 1, name: "Amit" });
+       res.json([1, 2, 3]);
+
+3) res.status(code)
+     Sets the HTTP status code. Chain it with send/json.
+       res.status(201).json({ message: "Created" });
+       res.status(404).json({ message: "Not found" });
+
+4) res.sendStatus(code)
+     Sends only the status with its default text.
+       res.sendStatus(204);   // "No Content"
+
+5) res.redirect(url)
+       res.redirect("/login");
+       res.redirect(301, "https://example.com");
+
+6) res.sendFile(absolutePath)
+       const path = require("path");
+       res.sendFile(path.join(__dirname, "index.html"));
+
+7) res.download(filePath)
+     Makes the browser download the file.
+
+8) res.set(name, value) / res.header(...)
+       res.set("X-Powered-By-Me", "Express");
+
+9) res.cookie(name, value, options)  /  res.clearCookie(name)
+       res.cookie("token", "abc123", { httpOnly: true, maxAge: 3600000 });
+
+10) res.end()
+     Ends the response without data (rarely needed in Express).
+
+COMMON HTTP STATUS CODES
+------------------------
+  2xx - Success
+    200 OK                 Request worked
+    201 Created            New resource created (after POST)
+    204 No Content         Success, nothing to return (after DELETE)
+
+  3xx - Redirect
+    301 Moved Permanently
+    302 Found (temporary redirect)
+
+  4xx - Client mistakes
+    400 Bad Request        Invalid or missing data
+    401 Unauthorized       Not logged in / bad token
+    403 Forbidden          Logged in but not allowed
+    404 Not Found          Resource doesn't exist
+    409 Conflict           e.g. email already registered
+    422 Unprocessable      Validation failed
+    429 Too Many Requests  Rate limit hit
+
+  5xx - Server mistakes
+    500 Internal Server Error
+    503 Service Unavailable
+
+EXAMPLE: A small Users API (in-memory)
+--------------------------------------
+  const express = require("express");
+  const app = express();
+  app.use(express.json());
+
+  let users = [
+    { id: 1, name: "Amit" },
+    { id: 2, name: "Riya" },
+  ];
+
+  // READ all
+  app.get("/users", (req, res) => {
+    res.status(200).json(users);
+  });
+
+  // READ one
+  app.get("/users/:id", (req, res) => {
+    const user = users.find((u) => u.id === Number(req.params.id));
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
+    }
+    res.json(user);
+  });
+
+  // CREATE
+  app.post("/users", (req, res) => {
+    const { name } = req.body;
+    if (!name) {
+      return res.status(400).json({ message: "Name is required" });
+    }
+    const newUser = { id: Date.now(), name };
+    users.push(newUser);
+    res.status(201).json(newUser);
+  });
+
+  // UPDATE
+  app.put("/users/:id", (req, res) => {
+    const user = users.find((u) => u.id === Number(req.params.id));
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
+    }
+    user.name = req.body.name;
+    res.json(user);
+  });
+
+  // DELETE
+  app.delete("/users/:id", (req, res) => {
+    users = users.filter((u) => u.id !== Number(req.params.id));
+    res.sendStatus(204);
+  });
+
+  app.listen(3000, () => console.log("Running on port 3000"));
+
+Practice this one! It contains everything from Sections 13 - 17.
+
+THE "Cannot set headers after they are sent" ERROR
+--------------------------------------------------
+You can send only ONE response per request. This is a common bug:
+
+  app.get("/", (req, res) => {
+    res.send("First");
+    res.send("Second");    // ERROR!
+  });
+
+Typical cause: forgetting "return" after an early response.
+
+  // WRONG
+  if (!user) {
+    res.status(404).json({ message: "Not found" });
+  }
+  res.json(user);         // still runs!
+
+  // RIGHT
+  if (!user) {
+    return res.status(404).json({ message: "Not found" });
+  }
+  res.json(user);
+
+A CONSISTENT RESPONSE SHAPE (good habit)
+----------------------------------------
+  Success:  { "success": true,  "data": { ... } }
+  Failure:  { "success": false, "message": "Something went wrong" }
+
+
+=====================================================================
+18. ERROR HANDLING
+=====================================================================
+
+WHAT IS IT?
+-----------
+Things will go wrong: bad input, missing records, database down, a bug.
+Error handling means catching these problems and sending a clean,
+useful response instead of crashing the server or leaking internals.
+
+ANALOGY
+-------
+A safety net under a circus performer. If something falls, the net
+catches it, so the show (your server) goes on.
+
+1) SYNCHRONOUS ERRORS
+---------------------
+Express catches errors thrown inside synchronous route handlers
+automatically.
+
+  app.get("/boom", (req, res) => {
+    throw new Error("Something broke");
+  });
+
+By default Express sends a 500 error page. We want to customize that.
+
+2) ERROR-HANDLING MIDDLEWARE
+----------------------------
+It has FOUR arguments: (err, req, res, next).
+Express recognizes it as an error handler because of the 4 arguments,
+so you must include all four even if you don't use next.
+
+  app.use((err, req, res, next) => {
+    console.error(err.stack);
+    res.status(500).json({ message: "Internal Server Error" });
+  });
+
+It must be placed AFTER all your routes and other middleware.
+
+3) PASSING ERRORS WITH next(err)
+--------------------------------
+Call next(error) to send an error to the error handler.
+
+  app.get("/users/:id", (req, res, next) => {
+    const user = users.find((u) => u.id === Number(req.params.id));
+    if (!user) {
+      const error = new Error("User not found");
+      error.status = 404;
+      return next(error);
+    }
+    res.json(user);
+  });
+
+  app.use((err, req, res, next) => {
+    res.status(err.status || 500).json({
+      success: false,
+      message: err.message || "Server Error",
+    });
+  });
+
+4) ASYNC ERRORS  (very important!)
+----------------------------------
+Most real code is async (database calls, file reads, API calls).
+
+  - Express 5 (current default version on npm):
+      Errors thrown or rejected inside async handlers are caught
+      automatically and sent to your error handler.
+
+  - Express 4 (older projects):
+      You MUST catch them yourself, otherwise the request hangs or the
+      app crashes.
+
+Check your version:   npm list express
+
+Safe pattern that works in BOTH versions - try/catch + next:
+
+  app.get("/posts", async (req, res, next) => {
+    try {
+      const posts = await getPostsFromDB();
+      res.json(posts);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+Cleaner pattern - an async wrapper so you don't repeat try/catch:
+
+  const asyncHandler = (fn) => (req, res, next) =>
+    Promise.resolve(fn(req, res, next)).catch(next);
+
+  app.get(
+    "/posts",
+    asyncHandler(async (req, res) => {
+      const posts = await getPostsFromDB();
+      res.json(posts);
+    })
+  );
+
+5) CUSTOM ERROR CLASS
+---------------------
+Create your own error type that carries a status code.
+
+  // utils/AppError.js
+  class AppError extends Error {
+    constructor(message, statusCode) {
+      super(message);
+      this.statusCode = statusCode;
+      this.isOperational = true;   // expected error, not a bug
+    }
+  }
+  module.exports = AppError;
+
+Use it:
+  const AppError = require("./utils/AppError");
+
+  app.get("/users/:id", asyncHandler(async (req, res) => {
+    const user = await findUser(req.params.id);
+    if (!user) throw new AppError("User not found", 404);
+    res.json(user);
+  }));
+
+6) 404 HANDLER + GLOBAL ERROR HANDLER (production-style)
+--------------------------------------------------------
+  // after all routes:
+
+  // 404 - no route matched
+  app.use((req, res, next) => {
+    next(new AppError(`Cannot find ${req.originalUrl}`, 404));
+  });
+
+  // Global error handler - always LAST
+  app.use((err, req, res, next) => {
+    const statusCode = err.statusCode || 500;
+
+    // Log the full error on the server
+    console.error(err);
+
+    res.status(statusCode).json({
+      success: false,
+      message: statusCode === 500 && process.env.NODE_ENV === "production"
+        ? "Something went wrong"      // hide internals from users
+        : err.message,
+    });
+  });
+
+7) ERRORS OUTSIDE EXPRESS  (process-level safety)
+-------------------------------------------------
+  process.on("unhandledRejection", (reason) => {
+    console.error("Unhandled Rejection:", reason);
+    // log it, then shut down gracefully
+  });
+
+  process.on("uncaughtException", (err) => {
+    console.error("Uncaught Exception:", err);
+    process.exit(1);   // state may be corrupt, so restart the app
+  });
+
+In production a process manager (like PM2 or Docker) restarts the app
+after it exits.
+
+BEST PRACTICES
+--------------
+- Always have a 404 handler and one global error handler (last in order)
+- Use the right status code (400, 401, 403, 404, 409, 500)
+- Never send stack traces to users in production
+- Log errors on the server (console now; tools like winston/pino later)
+- Use "return" with next(err) and early responses
+- Validate input early so bad data never reaches your logic
+- Don't swallow errors with an empty catch block
+
+CLIENT ERROR vs SERVER ERROR
+----------------------------
+  User sent wrong data        -> 4xx  (their fault)
+  Your code / database failed -> 5xx  (your fault)
+
+
+=====================================================================
+FULL MINI PROJECT - PUTTING SECTION 2 TOGETHER
+=====================================================================
+
+Folder:
+  express-demo/
+  |-- index.js
+  |-- routes/
+  |     |-- users.js
+  |-- middleware/
+  |     |-- logger.js
+  |-- utils/
+  |     |-- AppError.js
+  |     |-- asyncHandler.js
+
+--- utils/AppError.js ---
+  class AppError extends Error {
+    constructor(message, statusCode) {
+      super(message);
+      this.statusCode = statusCode;
+    }
+  }
+  module.exports = AppError;
+
+--- utils/asyncHandler.js ---
+  module.exports = (fn) => (req, res, next) =>
+    Promise.resolve(fn(req, res, next)).catch(next);
+
+--- middleware/logger.js ---
+  module.exports = (req, res, next) => {
+    console.log(`[${new Date().toISOString()}] ${req.method} ${req.originalUrl}`);
+    next();
+  };
+
+--- routes/users.js ---
+  const express = require("express");
+  const AppError = require("../utils/AppError");
+  const asyncHandler = require("../utils/asyncHandler");
+
+  const router = express.Router();
+  let users = [{ id: 1, name: "Amit" }];
+
+  router.get("/", (req, res) => {
+    res.json({ success: true, data: users });
+  });
+
+  router.get("/:id", asyncHandler(async (req, res) => {
+    const user = users.find((u) => u.id === Number(req.params.id));
+    if (!user) throw new AppError("User not found", 404);
+    res.json({ success: true, data: user });
+  }));
+
+  router.post("/", (req, res) => {
+    const { name } = req.body;
+    if (!name) throw new AppError("Name is required", 400);
+    const user = { id: Date.now(), name };
+    users.push(user);
+    res.status(201).json({ success: true, data: user });
+  });
+
+  module.exports = router;
+
+--- index.js ---
+  const express = require("express");
+  const logger = require("./middleware/logger");
+  const userRoutes = require("./routes/users");
+  const AppError = require("./utils/AppError");
+
+  const app = express();
+
+  // 1. Middleware
+  app.use(express.json());
+  app.use(logger);
+
+  // 2. Routes
+  app.get("/", (req, res) => res.send("API is running"));
+  app.use("/users", userRoutes);
+
+  // 3. 404 handler
+  app.use((req, res, next) => {
+    next(new AppError(`Cannot find ${req.originalUrl}`, 404));
+  });
+
+  // 4. Global error handler (last)
+  app.use((err, req, res, next) => {
+    res.status(err.statusCode || 500).json({
+      success: false,
+      message: err.message || "Server Error",
+    });
+  });
+
+  app.listen(3000, () => console.log("Server on http://localhost:3000"));
+
+TRY THESE REQUESTS
+------------------
+  GET  http://localhost:3000/users          -> 200, list
+  GET  http://localhost:3000/users/1        -> 200, one user
+  GET  http://localhost:3000/users/999      -> 404, "User not found"
+  POST http://localhost:3000/users          -> 400 if no name
+       body: { "name": "Riya" }             -> 201 created
+  GET  http://localhost:3000/nothing        -> 404, "Cannot find /nothing"
+
+
+=====================================================================
+SECTION 2 - QUICK REVISION CHEAT SHEET
+=====================================================================
+
+Express.js   Framework on top of Node http. app = express().
+Routing      app.get/post/put/patch/delete(path, handler).
+             :id for params, ?key=value for query, express.Router()
+             to split routes into files.
+Middleware   (req, res, next) functions that run in order.
+             Call next() or send a response. Order matters.
+             Must know: express.json(), cors, morgan, express.static.
+req          params, query, body, headers, method, path, ip, cookies.
+res          send, json, status, sendStatus, redirect, sendFile,
+             cookie, set. Send only ONE response per request.
+Errors       Error middleware has 4 args (err, req, res, next).
+             Use next(err), asyncHandler, AppError, a 404 handler,
+             and a global handler placed last.
+
+
+=====================================================================
+PRACTICE EXERCISES
+=====================================================================
+
+1. Build a /todos API with GET, POST, PUT, DELETE using an in-memory
+   array. Return correct status codes.
+2. Add a logger middleware that prints method, URL and response time.
+3. Create an "isAdmin" middleware that checks a header "x-role: admin"
+   and protect DELETE /todos/:id with it.
+4. Add GET /todos?completed=true to filter todos using req.query.
+5. Move the todo routes into routes/todos.js using express.Router().
+6. Add a 404 handler and a global error handler with a custom AppError.
+7. Install and use cors and morgan.
+
+
+=====================================================================
+WHAT'S NEXT
+=====================================================================
+Section 3: PostgreSQL, SQL Basics, Prisma ORM and CRUD APIs.
+There you will replace the in-memory arrays with a real database.
+
+Ask me to explain Section 3 whenever you are ready.
+=====================================================================
