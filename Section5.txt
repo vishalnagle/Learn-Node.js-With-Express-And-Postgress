@@ -1,0 +1,1014 @@
+=====================================================================
+ NODE.JS ROADMAP - SECTION 5: PRACTICAL API FEATURES
+=====================================================================
+
+Topics covered:
+  28. File Upload
+  29. Validation
+  30. Pagination
+  31. Search
+  32. Sorting
+  33. Transactions
+
+These are the features that turn a basic CRUD API into a real,
+production-style API. This section continues the Express + Prisma
+project from Sections 3 and 4 (ES modules: import ... from ...).
+
+Install what we need in this section:
+  npm install multer zod
+
+
+=====================================================================
+28. FILE UPLOAD
+=====================================================================
+
+WHAT IS IT?
+-----------
+Letting users send files (profile pictures, PDFs, documents) to your
+server.
+
+HOW IS IT DIFFERENT FROM JSON?
+------------------------------
+JSON requests carry text. Files are binary data, so the browser sends
+them as "multipart/form-data". express.json() cannot read this format.
+You need a middleware that can: MULTER.
+
+ANALOGY
+-------
+Sending a letter (JSON) vs sending a parcel (file). The post office
+needs a different counter for parcels. Multer is that counter.
+
+INSTALL
+-------
+  npm install multer
+
+STEP 1: Basic upload to disk
+----------------------------
+  // src/middleware/upload.js
+  import multer from "multer";
+  import path from "path";
+  import crypto from "crypto";
+  import fs from "fs";
+
+  const uploadDir = "uploads";
+  fs.mkdirSync(uploadDir, { recursive: true });   // create folder if missing
+
+  const storage = multer.diskStorage({
+    destination: (req, file, cb) => cb(null, uploadDir),
+    filename: (req, file, cb) => {
+      // NEVER trust the original filename. Make a random one and keep
+      // only the extension.
+      const ext = path.extname(file.originalname).toLowerCase();
+      const name = crypto.randomUUID() + ext;
+      cb(null, name);
+    },
+  });
+
+  const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
+
+  const fileFilter = (req, file, cb) => {
+    if (allowedTypes.includes(file.mimetype)) {
+      cb(null, true);                         // accept
+    } else {
+      cb(new Error("Only JPEG, PNG and WEBP images are allowed"));  // reject
+    }
+  };
+
+  export const upload = multer({
+    storage,
+    fileFilter,
+    limits: { fileSize: 2 * 1024 * 1024 },    // 2 MB max
+  });
+
+STEP 2: Use it in a route
+-------------------------
+  import { upload } from "../middleware/upload.js";
+
+  // ONE file. "avatar" = the form field name
+  router.post("/avatar", authenticate, upload.single("avatar"), async (req, res) => {
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: "No file uploaded" });
+    }
+
+    const user = await prisma.user.update({
+      where: { id: req.user.id },
+      data: { avatarUrl: `/uploads/${req.file.filename}` },
+      select: { id: true, name: true, avatarUrl: true },
+    });
+
+    res.status(201).json({ success: true, data: user });
+  });
+
+  (Add  avatarUrl String?  to the User model and run a migration.)
+
+UPLOAD METHODS
+  upload.single("avatar")            one file    -> req.file
+  upload.array("photos", 5)          up to 5     -> req.files (array)
+  upload.fields([                    different fields
+    { name: "avatar", maxCount: 1 },
+    { name: "documents", maxCount: 3 },
+  ])                                             -> req.files (object)
+  upload.none()                      only text fields, no files
+
+WHAT IS IN req.file ?
+  {
+    fieldname: "avatar",
+    originalname: "me.png",
+    mimetype: "image/png",
+    size: 48213,                    // bytes
+    filename: "9f1c...-....png",
+    path: "uploads/9f1c...-....png"
+  }
+Text fields sent with the file are in req.body as usual.
+
+STEP 3: Serve the uploaded files
+--------------------------------
+  // src/index.js
+  app.use("/uploads", express.static("uploads"));
+
+  File uploads/abc.png is then available at
+  http://localhost:3000/uploads/abc.png
+
+STEP 4: Handle upload errors
+----------------------------
+Multer errors (file too large, etc.) are instances of multer.MulterError.
+Add to your global error handler:
+
+  import multer from "multer";
+
+  export const errorHandler = (err, req, res, next) => {
+    if (err instanceof multer.MulterError) {
+      const message =
+        err.code === "LIMIT_FILE_SIZE" ? "File is too large (max 2 MB)" : err.message;
+      return res.status(400).json({ success: false, message });
+    }
+    // ... your other error handling
+  };
+
+HOW THE CLIENT SENDS A FILE
+---------------------------
+HTML form:
+  <form method="POST" action="/users/avatar" enctype="multipart/form-data">
+    <input type="file" name="avatar" />
+    <button type="submit">Upload</button>
+  </form>
+
+JavaScript / Next.js:
+  const formData = new FormData();
+  formData.append("avatar", fileInput.files[0]);
+
+  await fetch("http://localhost:3000/users/avatar", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },   // do NOT set Content-Type!
+    body: formData,
+  });
+  (The browser sets Content-Type with the correct boundary itself.)
+
+curl:
+  curl -X POST http://localhost:3000/users/avatar \
+    -H "Authorization: Bearer TOKEN" \
+    -F "avatar=@/path/to/photo.png"
+
+DISK vs MEMORY STORAGE
+----------------------
+  diskStorage    saves to a folder (simple, good for learning)
+  memoryStorage  keeps the file in RAM as req.file.buffer - use it when
+                 you will immediately forward the file to cloud storage
+
+REAL-WORLD NOTE: USE CLOUD STORAGE
+----------------------------------
+Saving files on the server's disk has problems: servers get replaced or
+scaled to several machines (files get lost or are missing on some), and
+disks fill up. Production apps store files in cloud object storage
+(AWS S3, Cloudflare R2, Google Cloud Storage, Cloudinary). The usual
+flow: receive the file with multer (memoryStorage) -> upload to the
+cloud -> save the returned URL in the database. Or let the client
+upload directly using a "presigned URL".
+
+FILE UPLOAD SECURITY CHECKLIST
+------------------------------
+[ ] Limit file size (limits.fileSize)
+[ ] Allow only the file types you need (fileFilter)
+[ ] Generate your own random filenames (never use originalname as-is:
+    it can contain ../ or overwrite another file)
+[ ] The mimetype is sent by the client and can be faked. For important
+    cases also check the real file signature ("magic bytes") with a
+    library such as file-type
+[ ] Never serve user uploads from a folder that can run code
+[ ] Require authentication for upload routes
+[ ] Scan or restrict risky types (.exe, .html, .svg can contain scripts)
+[ ] Keep uploads out of Git (add uploads/ to .gitignore)
+
+
+=====================================================================
+29. VALIDATION
+=====================================================================
+
+WHAT IS IT?
+-----------
+Checking that data sent by the client is correct BEFORE you use it:
+right type, required fields present, valid email, sensible length, etc.
+
+GOLDEN RULE: NEVER TRUST USER INPUT.
+Anyone can send anything to your API with curl, even if your frontend
+form blocks it.
+
+ANALOGY
+-------
+A bouncer checking IDs at the door. Bad data is stopped at the entrance
+instead of causing trouble inside your database and code.
+
+WHY VALIDATE?
+-------------
+- Stops bad/missing data from reaching the database
+- Prevents crashes (undefined.length, wrong types)
+- Improves security (injection, oversized input)
+- Gives clients clear error messages
+- Keeps your code clean (controllers can assume the data is valid)
+
+THE MANUAL WAY (what we did so far)
+-----------------------------------
+  if (!name || !email) return res.status(400).json(...)
+It becomes long and messy quickly. Use a validation library instead.
+
+POPULAR LIBRARIES
+-----------------
+  Zod               (we use this: great TypeScript/JS support)
+  express-validator
+  Joi
+  Yup
+
+INSTALL
+-------
+  npm install zod
+
+ZOD BASICS
+----------
+  import { z } from "zod";
+
+  const createUserSchema = z.object({
+    name: z.string().min(2, "Name must be at least 2 characters").max(100),
+    email: z.string().email("Invalid email address"),
+    password: z.string().min(8, "Password must be at least 8 characters"),
+    age: z.number().int().min(0).max(120).optional(),
+  });
+
+Use it:
+  const result = createUserSchema.safeParse(req.body);
+
+  if (!result.success) {
+    // result.error.issues is an array of problems
+    console.log(result.error.issues);
+  } else {
+    console.log(result.data);   // validated (and cleaned) data
+  }
+
+  parse()      throws an error if invalid
+  safeParse()  returns { success, data } or { success, error } - no throw
+
+(Note: in newer Zod versions z.email() also exists as a shortcut for
+z.string().email(). Both work; check the Zod docs for your version.)
+
+COMMON ZOD RULES
+----------------
+  z.string()                     text
+  z.string().min(3).max(50)      length limits
+  z.string().email()             email format
+  z.string().url()               URL
+  z.string().uuid()              UUID
+  z.string().regex(/^[0-9]{10}$/, "Must be 10 digits")
+  z.string().trim()              remove spaces around
+  z.string().toLowerCase()       normalize
+  z.number()                     number
+  z.number().int().positive()    whole number > 0
+  z.boolean()
+  z.enum(["USER", "ADMIN"])      only these values
+  z.array(z.string())            list of strings
+  .optional()                    field may be missing
+  .nullable()                    field may be null
+  .default("USER")               value if missing
+
+IMPORTANT: Query strings and URL params are always STRINGS.
+Use COERCE to convert them:
+  z.coerce.number().int().positive()     "5" -> 5
+
+A REUSABLE VALIDATION MIDDLEWARE
+--------------------------------
+  // src/middleware/validate.js
+  export const validate = (schema, source = "body") => (req, res, next) => {
+    const result = schema.safeParse(req[source]);
+
+    if (!result.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Validation failed",
+        errors: result.error.issues.map((issue) => ({
+          field: issue.path.join("."),
+          message: issue.message,
+        })),
+      });
+    }
+
+    // Replace the raw input with the validated/cleaned data
+    if (source === "query") {
+      // (in Express 5 req.query is read-only, so store it separately)
+      req.validatedQuery = result.data;
+    } else {
+      req[source] = result.data;
+    }
+    next();
+  };
+
+SCHEMAS FILE
+------------
+  // src/schemas/userSchemas.js
+  import { z } from "zod";
+
+  export const registerSchema = z.object({
+    name: z.string().trim().min(2).max(100),
+    email: z.string().trim().toLowerCase().email(),
+    password: z.string().min(8).max(72),
+  });
+
+  export const updateUserSchema = z
+    .object({
+      name: z.string().trim().min(2).max(100).optional(),
+      age: z.number().int().min(0).max(120).optional(),
+    })
+    .strict();           // reject unknown fields
+
+  export const idParamSchema = z.object({
+    id: z.coerce.number().int().positive(),
+  });
+
+USING IT IN ROUTES
+------------------
+  import { validate } from "../middleware/validate.js";
+  import { registerSchema, updateUserSchema, idParamSchema } from "../schemas/userSchemas.js";
+
+  router.post("/register", validate(registerSchema), register);
+
+  router.patch(
+    "/:id",
+    authenticate,
+    validate(idParamSchema, "params"),
+    validate(updateUserSchema),
+    updateUser
+  );
+
+Now your controller can trust req.body, e.g.
+  const { name, email, password } = req.body;   // already valid
+
+EXAMPLE ERROR RESPONSE
+----------------------
+POST /auth/register with { "name": "A", "email": "abc", "password": "123" }
+
+  400 Bad Request
+  {
+    "success": false,
+    "message": "Validation failed",
+    "errors": [
+      { "field": "name",     "message": "..." },
+      { "field": "email",    "message": "..." },
+      { "field": "password", "message": "..." }
+    ]
+  }
+
+(The exact message text comes from Zod or from the messages you pass.)
+
+VALIDATION AGAINST MASS ASSIGNMENT
+----------------------------------
+Never pass req.body straight into prisma.create/update:
+  BAD : prisma.user.update({ where, data: req.body })
+        -> a client could send { "role": "ADMIN" } and promote
+           themselves!
+  GOOD: validate with a schema that only allows the fields you want
+        (use .strict() or pick the fields manually).
+
+VALIDATION LEVELS
+-----------------
+  1. Format validation (this topic): type, length, email format
+  2. Business validation (in the controller/DB): "email already taken",
+     "not enough stock", "user does not exist"
+  3. Database constraints: UNIQUE, NOT NULL, foreign keys (last line of
+     defense)
+You need all three.
+
+STATUS CODES
+------------
+  400 Bad Request          invalid format / missing fields
+  422 Unprocessable Entity some APIs use this for validation errors
+  Pick one and be consistent.
+
+
+=====================================================================
+30. PAGINATION
+=====================================================================
+
+WHAT IS IT?
+-----------
+Returning large lists in small PAGES instead of all at once.
+
+ANALOGY
+-------
+A book has pages. Nobody reads 10,000 lines in one go. Google shows
+results 10 at a time, not millions.
+
+WHY?
+----
+- If you have 100,000 users, GET /users must NOT return them all:
+  slow response, huge memory use, crashed browsers.
+- Faster responses and lower database load.
+
+TWO TYPES
+---------
+1) OFFSET (page-based)  - simple, supports "jump to page 5"
+2) CURSOR (keyset)      - faster for huge or constantly-changing data,
+                          good for infinite scroll
+
+--------------------------------------------------------------------
+TYPE 1: OFFSET PAGINATION (page + limit)
+--------------------------------------------------------------------
+Request:
+  GET /users?page=2&limit=10
+
+Math:
+  skip = (page - 1) * limit
+  page 1 -> skip 0,  take 10 (items 1-10)
+  page 2 -> skip 10, take 10 (items 11-20)
+  page 3 -> skip 20, take 10 (items 21-30)
+
+Prisma:
+  const page = 2, limit = 10;
+
+  const [users, total] = await Promise.all([
+    prisma.user.findMany({
+      skip: (page - 1) * limit,
+      take: limit,
+      orderBy: { id: "asc" },      // ALWAYS sort when paginating!
+    }),
+    prisma.user.count(),
+  ]);
+
+  const totalPages = Math.ceil(total / limit);
+
+Response:
+  {
+    "success": true,
+    "data": [ ... 10 users ... ],
+    "meta": {
+      "page": 2,
+      "limit": 10,
+      "total": 87,
+      "totalPages": 9,
+      "hasNextPage": true,
+      "hasPrevPage": true
+    }
+  }
+
+Query validation with Zod:
+  export const paginationSchema = z.object({
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(10),
+  });
+  // max(100) stops clients from asking for limit=1000000!
+
+Controller:
+  export const getUsers = async (req, res) => {
+    const { page, limit } = req.validatedQuery;
+
+    const [users, total] = await Promise.all([
+      prisma.user.findMany({
+        skip: (page - 1) * limit,
+        take: limit,
+        orderBy: { id: "asc" },
+        select: { id: true, name: true, email: true, role: true },
+      }),
+      prisma.user.count(),
+    ]);
+
+    const totalPages = Math.ceil(total / limit);
+
+    res.json({
+      success: true,
+      data: users,
+      meta: {
+        page, limit, total, totalPages,
+        hasNextPage: page < totalPages,
+        hasPrevPage: page > 1,
+      },
+    });
+  };
+
+  router.get("/", authenticate, authorize("ADMIN"),
+             validate(paginationSchema, "query"), getUsers);
+
+Downsides of offset pagination:
+  - With a huge skip (e.g. skip 1,000,000) the database still has to
+    walk past all those rows -> slow.
+  - If rows are added/deleted while the user is paging, items can be
+    skipped or repeated.
+
+--------------------------------------------------------------------
+TYPE 2: CURSOR PAGINATION
+--------------------------------------------------------------------
+Instead of "page number", the client says "give me the 10 items AFTER
+the last one I saw" (the cursor = the last item's id).
+
+Request:
+  GET /posts?limit=10                    first page
+  GET /posts?limit=10&cursor=57          items after id 57
+
+Prisma:
+  const limit = 10;
+  const cursorId = req.query.cursor ? Number(req.query.cursor) : undefined;
+
+  const posts = await prisma.post.findMany({
+    take: limit + 1,                       // fetch ONE extra to know if more exist
+    ...(cursorId && { cursor: { id: cursorId }, skip: 1 }),   // skip the cursor itself
+    orderBy: { id: "asc" },
+  });
+
+  const hasNextPage = posts.length > limit;
+  if (hasNextPage) posts.pop();            // remove the extra one
+
+  const nextCursor = hasNextPage ? posts[posts.length - 1].id : null;
+
+  res.json({ success: true, data: posts, meta: { nextCursor, hasNextPage } });
+
+Client loop: keep calling with cursor=nextCursor until nextCursor is null.
+
+WHICH ONE TO USE?
+-----------------
+  Admin tables with page numbers          -> offset
+  Infinite scroll, feeds, huge tables     -> cursor
+Beginner rule: start with offset.
+
+PAGINATION RULES
+----------------
+- Always set sensible defaults (page 1, limit 10)
+- Always cap the maximum limit
+- Always include an orderBy so the order is stable
+- Return meta information so the frontend can build page buttons
+
+
+=====================================================================
+31. SEARCH
+=====================================================================
+
+WHAT IS IT?
+-----------
+Finding records that match a word typed by the user:
+  GET /users?search=amit
+
+LEVEL 1: SIMPLE SEARCH WITH Prisma "contains"
+---------------------------------------------
+  const search = "am";
+
+  const users = await prisma.user.findMany({
+    where: {
+      name: { contains: search, mode: "insensitive" },
+    },
+  });
+
+  contains   -> text appears anywhere   (SQL: LIKE '%am%')
+  startsWith -> begins with
+  endsWith   -> ends with
+  mode: "insensitive" -> ignore upper/lower case (Postgres: ILIKE)
+
+SEARCH IN MULTIPLE FIELDS (OR)
+------------------------------
+  const where = search
+    ? {
+        OR: [
+          { name:  { contains: search, mode: "insensitive" } },
+          { email: { contains: search, mode: "insensitive" } },
+        ],
+      }
+    : {};
+
+  const users = await prisma.user.findMany({ where });
+
+COMBINING SEARCH + FILTERS
+--------------------------
+Request:
+  GET /users?search=amit&role=ADMIN&isActive=true
+
+  const where = {
+    ...(search && {
+      OR: [
+        { name:  { contains: search, mode: "insensitive" } },
+        { email: { contains: search, mode: "insensitive" } },
+      ],
+    }),
+    ...(role && { role }),
+    ...(isActive !== undefined && { isActive }),
+  };
+
+  Filters (role, status) are usually exact matches; search is a partial
+  text match. Combine them in one "where" object (all conditions are
+  ANDed together by default).
+
+VALIDATE THE QUERY
+------------------
+  export const userListSchema = z.object({
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(10),
+    search: z.string().trim().max(100).optional(),
+    role: z.enum(["USER", "MODERATOR", "ADMIN"]).optional(),
+  });
+
+LEVEL 2: PERFORMANCE
+--------------------
+"contains" becomes LIKE '%text%', which cannot use a normal index. It is
+fine for small and medium tables. For large tables:
+  - Use startsWith where possible (can use an index)
+  - Use Postgres full-text search (to_tsvector / to_tsquery)
+  - Use the pg_trgm extension with a trigram index for fast partial,
+    fuzzy matches
+  - Use a search engine (Elasticsearch, Meilisearch, Typesense) for very
+    advanced search
+
+SEARCH TIPS
+-----------
+- Trim and limit the length of the search term
+- Prisma parameterizes queries, so "contains" is safe from SQL injection
+- Don't search when the term is empty - just skip the condition
+- On the frontend, "debounce" the input (wait ~300ms after typing stops)
+  so you don't call the API on every keystroke
+
+
+=====================================================================
+32. SORTING
+=====================================================================
+
+WHAT IS IT?
+-----------
+Returning records in a chosen order: newest first, price low to high,
+A-Z by name.
+
+SQL:   ORDER BY created_at DESC
+Prisma: orderBy: { createdAt: "desc" }
+
+REQUEST DESIGN
+--------------
+  GET /users?sortBy=createdAt&order=desc
+  GET /users?sortBy=name&order=asc
+
+BASIC PRISMA SORTING
+--------------------
+  await prisma.user.findMany({ orderBy: { name: "asc" } });
+
+  // multiple fields: sort by role, then newest first inside each role
+  await prisma.user.findMany({
+    orderBy: [{ role: "asc" }, { createdAt: "desc" }],
+  });
+
+  // sort by a related count
+  await prisma.user.findMany({
+    orderBy: { posts: { _count: "desc" } },     // users with most posts first
+  });
+
+DYNAMIC SORTING - USE A WHITELIST!
+----------------------------------
+NEVER put raw user input as a field name without checking it.
+
+  BAD :  orderBy: { [req.query.sortBy]: req.query.order }
+         -> a client could sort by "password" (information leak by
+            order) or send a field that doesn't exist (crash)
+
+  GOOD:
+  export const sortSchema = z.object({
+    sortBy: z.enum(["id", "name", "email", "createdAt"]).default("createdAt"),
+    order: z.enum(["asc", "desc"]).default("desc"),
+  });
+
+  const { sortBy, order } = req.validatedQuery;
+  await prisma.user.findMany({ orderBy: { [sortBy]: order } });
+
+STABLE SORT TIP
+---------------
+If many rows have the same value (e.g. same createdAt), their order can
+change between requests, breaking pagination. Add a tie-breaker:
+  orderBy: [{ [sortBy]: order }, { id: "asc" }]
+
+THE COMPLETE "LIST" ENDPOINT
+============================
+Pagination + search + filter + sorting together - this is the pattern
+you will write again and again in real projects (especially back-office
+admin tables!).
+
+  // src/schemas/userSchemas.js
+  export const listUsersSchema = z.object({
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(10),
+    search: z.string().trim().max(100).optional(),
+    role: z.enum(["USER", "MODERATOR", "ADMIN"]).optional(),
+    sortBy: z.enum(["id", "name", "email", "createdAt"]).default("createdAt"),
+    order: z.enum(["asc", "desc"]).default("desc"),
+  });
+
+  // src/controllers/userController.js
+  export const listUsers = async (req, res) => {
+    const { page, limit, search, role, sortBy, order } = req.validatedQuery;
+
+    const where = {
+      ...(search && {
+        OR: [
+          { name:  { contains: search, mode: "insensitive" } },
+          { email: { contains: search, mode: "insensitive" } },
+        ],
+      }),
+      ...(role && { role }),
+    };
+
+    const [users, total] = await Promise.all([
+      prisma.user.findMany({
+        where,
+        orderBy: [{ [sortBy]: order }, { id: "asc" }],
+        skip: (page - 1) * limit,
+        take: limit,
+        select: { id: true, name: true, email: true, role: true, createdAt: true },
+      }),
+      prisma.user.count({ where }),      // count with the SAME filter!
+    ]);
+
+    const totalPages = Math.ceil(total / limit);
+
+    res.json({
+      success: true,
+      data: users,
+      meta: { page, limit, total, totalPages,
+              hasNextPage: page < totalPages, hasPrevPage: page > 1 },
+    });
+  };
+
+  // src/routes/users.js
+  router.get("/", authenticate, authorize("ADMIN"),
+             validate(listUsersSchema, "query"), listUsers);
+
+Test:
+  GET /users?search=am&role=USER&sortBy=name&order=asc&page=1&limit=5
+
+Remember: the count() must use the same "where" as findMany,
+otherwise "total" and "totalPages" will be wrong.
+
+
+=====================================================================
+33. TRANSACTIONS
+=====================================================================
+
+WHAT IS IT?
+-----------
+A transaction groups several database operations into ONE unit:
+either ALL of them succeed, or NONE of them do. If any step fails,
+everything is rolled back as if nothing happened.
+
+ANALOGY
+-------
+Bank transfer of Rs. 500 from Account A to Account B:
+   Step 1: subtract 500 from A
+   Step 2: add 500 to B
+If step 1 works and the server crashes before step 2, the money
+vanishes! A transaction makes sure both steps happen, or neither.
+
+ACID (the guarantees of a transaction)
+--------------------------------------
+  Atomicity   all or nothing
+  Consistency data stays valid (rules/constraints always hold)
+  Isolation   simultaneous transactions don't mess each other up
+  Durability  once committed, data survives crashes
+
+WHEN DO YOU NEED ONE?
+---------------------
+- Money / wallet transfers
+- Placing an order: create the order + order items + reduce stock
+- Creating a user together with a profile and a wallet
+- Any time two or more writes must stay consistent
+
+(Think of your lottery platform: deduct wallet balance AND create the
+ticket purchase record - both must succeed together, or neither.)
+
+SQL VERSION
+-----------
+  BEGIN;
+  UPDATE accounts SET balance = balance - 500 WHERE id = 1;
+  UPDATE accounts SET balance = balance + 500 WHERE id = 2;
+  COMMIT;       -- save everything
+  -- ROLLBACK;  -- undo everything
+
+PRISMA: TWO WAYS
+================
+
+WAY 1: Sequential / batch transaction  ( $transaction([ ... ]) )
+----------------------------------------------------------------
+Pass an ARRAY of Prisma operations (do not await them individually).
+
+  const [post, updatedUser] = await prisma.$transaction([
+    prisma.post.create({ data: { title: "Hello", authorId: 1 } }),
+    prisma.user.update({ where: { id: 1 }, data: { postCount: { increment: 1 } } }),
+  ]);
+
+  - All run in one transaction; if one fails, all roll back.
+  - Simple, but you can't use the result of step 1 in step 2.
+
+WAY 2: Interactive transaction  ( $transaction(async (tx) => { ... }) )
+-----------------------------------------------------------------------
+You get a special client "tx" and can write normal JavaScript logic
+(read, check, then write). Use "tx" instead of "prisma" INSIDE.
+
+  const transfer = async (fromId, toId, amount) => {
+    return prisma.$transaction(async (tx) => {
+      // 1. read sender
+      const sender = await tx.account.findUnique({ where: { id: fromId } });
+      if (!sender) throw new Error("Sender not found");
+      if (sender.balance < amount) throw new Error("Insufficient balance");
+
+      // 2. subtract from sender
+      await tx.account.update({
+        where: { id: fromId },
+        data: { balance: { decrement: amount } },
+      });
+
+      // 3. add to receiver
+      const receiver = await tx.account.update({
+        where: { id: toId },
+        data: { balance: { increment: amount } },
+      });
+
+      // 4. record it
+      await tx.transfer.create({ data: { fromId, toId, amount } });
+
+      return receiver;
+    });
+  };
+
+  If ANY line throws an error -> everything above is rolled back
+  automatically and the error is thrown to the caller.
+
+EXAMPLE: PLACE AN ORDER
+-----------------------
+  export const placeOrder = async (userId, items) => {
+    // items = [{ productId: 1, quantity: 2 }, ...]
+    return prisma.$transaction(async (tx) => {
+      let total = 0;
+      const orderItems = [];
+
+      for (const item of items) {
+        const product = await tx.product.findUnique({ where: { id: item.productId } });
+        if (!product) throw new AppError("Product not found", 404);
+        if (product.stock < item.quantity) {
+          throw new AppError(`Not enough stock for ${product.name}`, 409);
+        }
+
+        await tx.product.update({
+          where: { id: product.id },
+          data: { stock: { decrement: item.quantity } },
+        });
+
+        total += Number(product.price) * item.quantity;
+        orderItems.push({
+          productId: product.id,
+          quantity: item.quantity,
+          price: product.price,
+        });
+      }
+
+      return tx.order.create({
+        data: {
+          userId,
+          total,
+          items: { create: orderItems },       // nested create
+        },
+        include: { items: true },
+      });
+    });
+  };
+
+IMPORTANT TIPS
+--------------
+- Inside an interactive transaction use "tx", NOT "prisma"; otherwise
+  that query runs OUTSIDE the transaction and will NOT be rolled back.
+- Keep transactions SHORT. Don't call slow external APIs (payment
+  gateways, emails) inside them. They hold database locks and
+  connections. Do those after the transaction commits.
+- Default interactive transaction timeout is short (a few seconds). You
+  can change it:
+    prisma.$transaction(async (tx) => { ... }, { maxWait: 5000, timeout: 10000 });
+- Use atomic updates ({ increment }, { decrement }) instead of "read
+  value, calculate in JS, write back". That avoids race conditions where
+  two requests change the same row at the same time.
+- Nested writes (create with posts: { create: [...] }) are already
+  atomic - Prisma wraps them in a transaction for you.
+
+RACE CONDITION EXAMPLE (why this matters)
+-----------------------------------------
+Stock = 1. Two users click "Buy" at the same instant:
+  Both read stock = 1, both think it's available, both subtract -> stock
+  becomes -1 and you sold something you don't have.
+Safer: do a conditional atomic update and check the result.
+
+  const result = await tx.product.updateMany({
+    where: { id: productId, stock: { gte: quantity } },   // only if enough
+    data: { stock: { decrement: quantity } },
+  });
+  if (result.count === 0) throw new AppError("Out of stock", 409);
+
+For very high-contention cases, also learn about row locking
+(SELECT ... FOR UPDATE) and transaction isolation levels - later topics.
+
+HANDLING TRANSACTION ERRORS IN EXPRESS
+--------------------------------------
+Because errors thrown inside the transaction bubble up, your normal
+error middleware handles them:
+
+  router.post("/orders", authenticate, asyncHandler(async (req, res) => {
+    const order = await placeOrder(req.user.id, req.body.items);
+    res.status(201).json({ success: true, data: order });
+  }));
+
+(asyncHandler is only needed on Express 4, as you saw in Section 2.)
+
+
+=====================================================================
+SECTION 5 - QUICK REVISION CHEAT SHEET
+=====================================================================
+
+File Upload   multer: upload.single("field") -> req.file. Set fileSize
+              limit, filter types, random filenames, serve with
+              express.static. Use cloud storage in production.
+Validation    Zod schemas + a validate(schema, source) middleware.
+              safeParse, z.coerce for query/params, .strict() to block
+              extra fields. Never pass raw req.body to Prisma.
+Pagination    Offset: skip = (page-1)*limit, take = limit, plus count().
+              Cursor: cursor + take(limit+1). Always orderBy, cap limit,
+              return meta.
+Search        where: { OR: [{ name: { contains, mode: "insensitive" } }] }.
+              Combine with filters in one where object.
+Sorting       orderBy: [{ [sortBy]: order }, { id: "asc" }].
+              Whitelist sortBy with z.enum.
+Transactions  prisma.$transaction([...]) for simple batches;
+              prisma.$transaction(async (tx) => {...}) for logic.
+              Use tx inside. Keep short. Use increment/decrement.
+
+
+=====================================================================
+PRACTICE EXERCISES
+=====================================================================
+ 1. Add avatarUrl to User. Build POST /users/avatar with multer: 2 MB
+    limit, only JPEG/PNG/WEBP, random filenames, and serve the file via
+    /uploads.
+ 2. Return a clear 400 error when the file is too big or the wrong type.
+ 3. Create Zod schemas for register, login, create product and update
+    product. Add the validate middleware to those routes.
+ 4. Try to send { "role": "ADMIN" } in a profile update and confirm
+    your schema rejects it (.strict()).
+ 5. Build GET /products with page, limit, search (name), minPrice,
+    maxPrice, sortBy (name, price, createdAt) and order.
+ 6. Return meta (page, limit, total, totalPages, hasNextPage).
+ 7. Add cursor pagination to GET /posts and test with limit=3.
+ 8. Build a transfer between two wallets using an interactive
+    transaction. Test failure: insufficient balance -> nothing changes.
+ 9. Build POST /orders that reduces stock and creates order + items in
+    one transaction. Test two simultaneous orders for the last item.
+10. Add a transaction timeout option and confirm the rollback by
+    throwing an error in the middle of the transaction.
+
+
+=====================================================================
+COMMON PROBLEMS AND FIXES
+=====================================================================
+- req.file is undefined
+    The form field name must match upload.single("avatar"), the form
+    must be multipart/form-data, and you must NOT set Content-Type
+    manually in fetch.
+- "Unexpected field" (MulterError: LIMIT_UNEXPECTED_FILE)
+    The field name in the form doesn't match the one in multer.
+- req.body is empty on a multipart request
+    Multer fills req.body; run the multer middleware BEFORE code that
+    reads req.body.
+- Zod error: expected number, received string
+    Query/params are strings. Use z.coerce.number().
+- Cannot assign to req.query (Express 5)
+    In Express 5 req.query is a getter. Store parsed values on another
+    property (like req.validatedQuery), as shown above.
+- Pagination shows the same item on two pages
+    Add a stable orderBy with a unique tie-breaker (id).
+- total/totalPages don't match the filtered list
+    Use the same "where" in findMany and count.
+- Transaction changes were NOT rolled back
+    You used "prisma" instead of "tx" inside the callback.
+- "Transaction already closed" / timeout
+    The transaction ran too long. Remove slow work (HTTP calls) from it
+    or raise the timeout.
+
+
+=====================================================================
+WHAT'S NEXT
+=====================================================================
+Section 6: Deployment, Docker, Security, Performance, Scaling, Redis
+and WebSockets. You will learn how to ship your API to production and
+make it fast, safe and real-time.
+
+Ask me to explain Section 6 whenever you are ready.
+=====================================================================
