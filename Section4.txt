@@ -1,0 +1,923 @@
+=====================================================================
+ NODE.JS ROADMAP - SECTION 4: AUTHENTICATION & AUTHORIZATION
+=====================================================================
+
+Topics covered:
+  23. Authentication
+  24. JWT
+  25. Password Hashing
+  26. Authorization
+  27. Role Based Access
+
+Right now anyone can call your API and delete any user. In this section
+you learn to answer two questions:
+   1. WHO are you?            -> Authentication (login)
+   2. WHAT may you do?        -> Authorization (permissions)
+
+This section continues the Express + Prisma project from Section 3
+(ES modules: import ... from ...).
+
+
+=====================================================================
+23. AUTHENTICATION
+=====================================================================
+
+WHAT IS IT?
+-----------
+Authentication (AuthN) = proving who you are.
+Examples: logging in with email + password, OTP, Google login.
+
+ANALOGY
+-------
+At an office building, the guard checks your ID card at the gate.
+That check is authentication. Which floors your card can open is
+authorization (Topic 26).
+
+THE BIG PROBLEM: HTTP IS STATELESS
+----------------------------------
+Each HTTP request is independent. The server does not remember that you
+logged in a second ago. So after login, the client must send some PROOF
+with every request. Two common approaches:
+
+1) SESSION-BASED
+   - Server stores a session (in memory / Redis / DB) after login.
+   - Client gets a session id in a cookie and sends it every time.
+   - Server looks up the session id on each request.
+   Good: easy to log users out. Bad: server must store sessions.
+
+2) TOKEN-BASED (JWT) - what we learn here
+   - Server creates a signed token after login and gives it to client.
+   - Client sends the token with every request.
+   - Server only verifies the signature - nothing stored.
+   Good: stateless, scales easily, works for mobile + web.
+   Bad: a token cannot be easily "cancelled" before it expires.
+
+BASIC LOGIN FLOW (token-based)
+------------------------------
+  1. REGISTER: client sends name, email, password.
+     Server hashes the password and saves the user.
+
+  2. LOGIN: client sends email + password.
+     Server finds user, compares password with the stored hash.
+     If correct -> server creates a JWT and sends it back.
+
+  3. ACCESS PROTECTED ROUTES: client sends the JWT in the header
+       Authorization: Bearer <token>
+     Server verifies the token, finds out who the user is, continues.
+
+  Client                               Server
+    | -- POST /auth/register ---------> | hash password, save user
+    | <-------- 201 Created ----------- |
+    | -- POST /auth/login -------------> | check password, sign JWT
+    | <-------- { token } ------------- |
+    | -- GET /profile                    |
+    |    Authorization: Bearer <token> > | verify JWT, load user
+    | <-------- 200 { user } ---------- |
+
+STATUS CODES TO USE
+-------------------
+  401 Unauthorized  -> not logged in / invalid or expired token
+  403 Forbidden     -> logged in, but not allowed to do this
+  409 Conflict      -> email already registered
+
+SECURITY BASICS (read these carefully)
+--------------------------------------
+- NEVER store plain-text passwords (see Topic 25).
+- Always use HTTPS in production, otherwise passwords/tokens can be
+  intercepted.
+- Use the same vague message for wrong email and wrong password:
+  "Invalid email or password". Do not reveal which one was wrong.
+- Keep secrets (JWT secret, DB URL) in .env, never in Git.
+- Rate-limit login attempts to slow down brute-force attacks
+  (package: express-rate-limit).
+
+
+=====================================================================
+24. JWT  (JSON Web Token)
+=====================================================================
+
+WHAT IS IT?
+-----------
+A JWT is a small, signed string that proves "this user is logged in".
+The server creates it at login; the client sends it back on every
+request.
+
+ANALOGY
+-------
+A concert wristband. After the gate checks your ticket once, you get a
+wristband with a special stamp. Staff inside don't re-check your
+ticket - they just look at the wristband and verify the stamp is real.
+
+STRUCTURE
+---------
+A JWT has THREE parts separated by dots:
+
+  xxxxx.yyyyy.zzzzz
+  HEADER.PAYLOAD.SIGNATURE
+
+Real example:
+  eyJhbGciOiJIUzI1NiIs...  .  eyJ1c2VySWQiOjEs...  .  SflKxwRJSMeKKF2QT4...
+
+1) HEADER    - algorithm and type, e.g. { "alg": "HS256", "typ": "JWT" }
+2) PAYLOAD   - the data (called "claims"), e.g.
+                 { "userId": 1, "role": "USER", "iat": 1730000000, "exp": 1730003600 }
+                 iat = issued at, exp = expires at (Unix time)
+3) SIGNATURE - created from header + payload + your SECRET key.
+                 If anyone changes the payload, the signature no longer
+                 matches and verification fails.
+
+IMPORTANT: The payload is only ENCODED (Base64), NOT ENCRYPTED.
+Anyone can decode and read it (try pasting a token into jwt.io).
+So NEVER put passwords or sensitive data inside a JWT.
+The signature only protects it from being TAMPERED with.
+
+INSTALL
+-------
+  npm install jsonwebtoken
+
+ENVIRONMENT VARIABLES (.env)
+----------------------------
+  JWT_SECRET="a-very-long-random-string-at-least-32-characters"
+  JWT_EXPIRES_IN="1h"
+
+Generate a strong secret in the terminal:
+  node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+
+CREATING (SIGNING) A TOKEN
+--------------------------
+  import jwt from "jsonwebtoken";
+
+  const token = jwt.sign(
+    { userId: user.id, role: user.role },   // payload
+    process.env.JWT_SECRET,                 // secret
+    { expiresIn: process.env.JWT_EXPIRES_IN || "1h" }
+  );
+
+VERIFYING A TOKEN
+-----------------
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    console.log(decoded.userId);   // 1
+  } catch (err) {
+    // err.name === "TokenExpiredError"  -> token is expired
+    // err.name === "JsonWebTokenError"  -> invalid / tampered token
+  }
+
+  jwt.verify() checks the signature AND the expiry.
+  jwt.decode() only reads the payload WITHOUT verifying - never trust it
+  for security decisions.
+
+WHERE DOES THE CLIENT SEND THE TOKEN?
+-------------------------------------
+Standard way - the Authorization header:
+  Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
+
+WHERE DOES THE CLIENT STORE THE TOKEN?  (frontend topic, but important)
+-----------------------------------------------------------------------
+  - localStorage : easy, but readable by JavaScript, so an XSS attack
+                   can steal it.
+  - httpOnly cookie : JavaScript cannot read it, so it is safer against
+                   XSS. Needs CSRF protection (sameSite cookies help).
+For a serious app, an httpOnly + secure + sameSite cookie is generally
+the safer choice. See the cookie example near the end of this topic.
+
+ACCESS TOKEN + REFRESH TOKEN (how real apps do it)
+--------------------------------------------------
+Problem: a stolen JWT works until it expires. A short expiry is safer,
+but users hate logging in every 15 minutes.
+
+Solution: two tokens.
+  Access token  - short life (e.g. 15 minutes), sent with every request.
+  Refresh token - long life (e.g. 7 days), used ONLY to get a new
+                  access token. Stored in an httpOnly cookie, and the
+                  server can store/revoke it in the database.
+
+Flow:
+  1. Login -> server returns access token + refresh token.
+  2. Access token expires -> API returns 401.
+  3. Client calls POST /auth/refresh with the refresh token.
+  4. Server verifies it and issues a new access token.
+  5. Logout -> server deletes/invalidates the refresh token.
+
+(Start with only an access token while learning, then add refresh
+tokens when you build a real project.)
+
+JWT: PROS AND CONS
+------------------
+  + Stateless: no session storage needed
+  + Works across many servers and for mobile apps
+  - Cannot be cancelled before expiry unless you add extra logic
+    (short expiry, refresh tokens, a blocklist)
+  - If the secret leaks, anyone can forge tokens - protect it!
+
+JWT RULES OF THUMB
+------------------
+- Keep the payload small: userId and role are usually enough.
+- Use a long random secret and keep it in .env.
+- Always set an expiry.
+- Always use jwt.verify(), never rely on jwt.decode().
+- Do not put sensitive data in the payload.
+
+
+=====================================================================
+25. PASSWORD HASHING
+=====================================================================
+
+WHAT IS IT?
+-----------
+Hashing turns a password into a scrambled string that cannot be turned
+back into the original. We store only the hash, never the password.
+
+  "mypassword123"  --hash-->  "$2b$10$N9qo8uLOickgx2ZMRZoMye..."
+
+ANALOGY
+-------
+Think of a meat grinder: meat goes in, mince comes out, and you can
+never rebuild the original piece. To check a password at login, you
+grind the typed password the same way and compare the two results.
+
+WHY HASH?
+---------
+If your database leaks (it happens to big companies), attackers must
+NOT get working passwords. Many people reuse passwords across sites, so
+a leak of plain-text passwords harms users everywhere.
+
+HASHING vs ENCRYPTION
+---------------------
+  Encryption : two-way. Can be decrypted with a key.
+  Hashing    : one-way. Cannot be reversed.
+Passwords must be HASHED, not encrypted.
+
+DO NOT USE: MD5, SHA1, or plain SHA256 for passwords. They are too
+fast, so attackers can try billions of guesses per second.
+USE: bcrypt (most popular), or argon2 (modern alternative).
+
+WHAT IS SALT?
+-------------
+A salt is a random string added to the password before hashing.
+Without a salt, two users with the same password would have the same
+hash, and attackers could use precomputed "rainbow tables".
+bcrypt generates a random salt automatically and stores it inside the
+hash string. You do not manage it yourself.
+
+WHAT ARE "SALT ROUNDS" (cost factor)?
+-------------------------------------
+How much work the hash takes: higher = slower = harder to brute-force.
+A cost of 10-12 is a common choice. Each +1 doubles the time.
+
+INSTALL
+-------
+  npm install bcrypt
+(Alternative without native compilation: npm install bcryptjs - same
+API, a bit slower. Use it if bcrypt fails to install on your machine.)
+
+HASH A PASSWORD (at registration)
+---------------------------------
+  import bcrypt from "bcrypt";
+
+  const SALT_ROUNDS = 12;
+  const hashedPassword = await bcrypt.hash(plainPassword, SALT_ROUNDS);
+  // save hashedPassword in the database
+
+COMPARE A PASSWORD (at login)
+-----------------------------
+  const isMatch = await bcrypt.compare(plainPassword, user.password);
+  if (!isMatch) {
+    // wrong password
+  }
+
+You never "decrypt" - compare() hashes the typed password with the same
+salt and checks if the results match.
+
+IMPORTANT DETAILS
+-----------------
+- Always use the async versions (await), so you don't block the Node.js
+  event loop (remember Section 1!).
+- bcrypt only uses the first 72 bytes of a password, so limit very long
+  passwords.
+- Never log passwords. Never return the password hash in API responses.
+- Enforce a minimum password length (8+ characters) at registration.
+
+HIDE THE PASSWORD FIELD IN RESPONSES
+------------------------------------
+  const { password, ...safeUser } = user;
+  res.json(safeUser);
+
+Or select only safe fields in Prisma:
+  select: { id: true, name: true, email: true, role: true }
+
+
+=====================================================================
+BUILDING AUTHENTICATION (puts Topics 23, 24, 25 together)
+=====================================================================
+
+STEP 1: Update the Prisma schema
+--------------------------------
+  enum Role {
+    USER
+    ADMIN
+  }
+
+  model User {
+    id        Int      @id @default(autoincrement())
+    name      String
+    email     String   @unique
+    password  String
+    role      Role     @default(USER)
+    createdAt DateTime @default(now())
+    posts     Post[]
+  }
+
+  (Keep your Post model from Section 3.)
+
+Then run:
+  npx prisma migrate dev --name add_auth_fields
+
+Note: if you already have users in the table, Prisma will complain
+about adding a required "password" column. In development you can run
+  npx prisma migrate reset
+which WIPES the database, or make the column optional first.
+
+STEP 2: Install packages
+------------------------
+  npm install bcrypt jsonwebtoken
+
+STEP 3: Add to .env
+-------------------
+  JWT_SECRET="paste-your-long-random-string-here"
+  JWT_EXPIRES_IN="1h"
+
+STEP 4: Auth controller  (src/controllers/authController.js)
+------------------------------------------------------------
+  import bcrypt from "bcrypt";
+  import jwt from "jsonwebtoken";
+  import { prisma } from "../prisma.js";
+
+  const signToken = (user) =>
+    jwt.sign(
+      { userId: user.id, role: user.role },
+      process.env.JWT_SECRET,
+      { expiresIn: process.env.JWT_EXPIRES_IN || "1h" }
+    );
+
+  // POST /auth/register
+  export const register = async (req, res) => {
+    const { name, email, password } = req.body;
+
+    if (!name || !email || !password) {
+      return res.status(400).json({
+        success: false,
+        message: "name, email and password are required",
+      });
+    }
+    if (password.length < 8) {
+      return res.status(400).json({
+        success: false,
+        message: "Password must be at least 8 characters",
+      });
+    }
+
+    const existing = await prisma.user.findUnique({ where: { email } });
+    if (existing) {
+      return res
+        .status(409)
+        .json({ success: false, message: "Email already registered" });
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 12);
+
+    const user = await prisma.user.create({
+      data: { name, email, password: hashedPassword },
+      select: { id: true, name: true, email: true, role: true },
+    });
+
+    res.status(201).json({ success: true, data: user });
+  };
+
+  // POST /auth/login
+  export const login = async (req, res) => {
+    const { email, password } = req.body;
+
+    if (!email || !password) {
+      return res.status(400).json({
+        success: false,
+        message: "email and password are required",
+      });
+    }
+
+    const user = await prisma.user.findUnique({ where: { email } });
+
+    // same message for "no user" and "wrong password"
+    const isMatch = user && (await bcrypt.compare(password, user.password));
+    if (!isMatch) {
+      return res
+        .status(401)
+        .json({ success: false, message: "Invalid email or password" });
+    }
+
+    const token = signToken(user);
+
+    res.json({
+      success: true,
+      token,
+      user: { id: user.id, name: user.name, email: user.email, role: user.role },
+    });
+  };
+
+STEP 5: The authentication middleware  (src/middleware/authenticate.js)
+-----------------------------------------------------------------------
+This is the "security guard". It runs before protected routes.
+
+  import jwt from "jsonwebtoken";
+  import { prisma } from "../prisma.js";
+
+  export const authenticate = async (req, res, next) => {
+    try {
+      const header = req.headers.authorization;
+
+      if (!header || !header.startsWith("Bearer ")) {
+        return res
+          .status(401)
+          .json({ success: false, message: "No token provided" });
+      }
+
+      const token = header.split(" ")[1];
+      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+      // Load the user so we know they still exist and have the current role
+      const user = await prisma.user.findUnique({
+        where: { id: decoded.userId },
+        select: { id: true, name: true, email: true, role: true },
+      });
+
+      if (!user) {
+        return res
+          .status(401)
+          .json({ success: false, message: "User no longer exists" });
+      }
+
+      req.user = user;   // available in all next handlers
+      next();
+    } catch (err) {
+      if (err.name === "TokenExpiredError") {
+        return res
+          .status(401)
+          .json({ success: false, message: "Token expired" });
+      }
+      return res
+        .status(401)
+        .json({ success: false, message: "Invalid token" });
+    }
+  };
+
+STEP 6: Routes  (src/routes/auth.js)
+------------------------------------
+  import { Router } from "express";
+  import { register, login } from "../controllers/authController.js";
+  import { authenticate } from "../middleware/authenticate.js";
+
+  const router = Router();
+
+  router.post("/register", register);
+  router.post("/login", login);
+
+  // a protected route: who am I?
+  router.get("/me", authenticate, (req, res) => {
+    res.json({ success: true, data: req.user });
+  });
+
+  export default router;
+
+STEP 7: Mount the routes in src/index.js
+----------------------------------------
+  import authRoutes from "./routes/auth.js";
+  ...
+  app.use("/auth", authRoutes);
+
+STEP 8: Test with curl
+----------------------
+  # Register
+  curl -X POST http://localhost:3000/auth/register \
+    -H "Content-Type: application/json" \
+    -d '{"name":"Amit","email":"amit@example.com","password":"secret1234"}'
+
+  # Login -> copy the token from the response
+  curl -X POST http://localhost:3000/auth/login \
+    -H "Content-Type: application/json" \
+    -d '{"email":"amit@example.com","password":"secret1234"}'
+
+  # Call a protected route
+  curl http://localhost:3000/auth/me \
+    -H "Authorization: Bearer PASTE_TOKEN_HERE"
+
+  # Without token -> 401
+  curl http://localhost:3000/auth/me
+
+OPTIONAL: SEND THE TOKEN IN AN httpOnly COOKIE
+----------------------------------------------
+  npm install cookie-parser
+
+  import cookieParser from "cookie-parser";
+  app.use(cookieParser());
+
+  // in login:
+  res.cookie("token", token, {
+    httpOnly: true,                                  // JS cannot read it
+    secure: process.env.NODE_ENV === "production",   // HTTPS only in prod
+    sameSite: "lax",                                 // helps against CSRF
+    maxAge: 60 * 60 * 1000,                          // 1 hour
+  });
+
+  // in authenticate middleware, read it from either place:
+  const token =
+    req.cookies?.token ||
+    (header?.startsWith("Bearer ") ? header.split(" ")[1] : null);
+
+  // logout:
+  res.clearCookie("token");
+  res.json({ success: true, message: "Logged out" });
+
+  If your frontend (e.g. Next.js on another origin) uses cookies you
+  also need CORS with credentials enabled:
+    app.use(cors({ origin: "http://localhost:3001", credentials: true }));
+  and fetch(..., { credentials: "include" }) on the frontend.
+
+
+=====================================================================
+26. AUTHORIZATION
+=====================================================================
+
+WHAT IS IT?
+-----------
+Authorization (AuthZ) = deciding what an authenticated user is
+ALLOWED to do.
+
+  Authentication : "Who are you?"        -> 401 if it fails
+  Authorization  : "Are you allowed?"    -> 403 if it fails
+
+ANALOGY
+-------
+After the guard verifies your ID (authentication), your card decides
+which doors open: an employee can enter the office floor, but only the
+manager can enter the server room (authorization).
+
+ALWAYS IN THIS ORDER
+--------------------
+  Request -> authenticate (who?) -> authorize (allowed?) -> handler
+
+authorize needs req.user, which the authenticate middleware sets, so it
+must come AFTER authenticate.
+
+TYPICAL AUTHORIZATION RULES
+---------------------------
+  1. Role checks     : only ADMIN can delete users.
+  2. Ownership checks: a user can edit ONLY their own posts/profile.
+  3. Both            : the owner OR an admin can delete a post.
+
+EXAMPLE 1: Ownership check
+--------------------------
+A user may update only their own profile:
+
+  export const updateUser = async (req, res) => {
+    const id = Number(req.params.id);
+
+    if (req.user.id !== id && req.user.role !== "ADMIN") {
+      return res.status(403).json({
+        success: false,
+        message: "You can only update your own account",
+      });
+    }
+
+    const { name } = req.body;
+    const user = await prisma.user.update({
+      where: { id },
+      data: { name },
+      select: { id: true, name: true, email: true, role: true },
+    });
+    res.json({ success: true, data: user });
+  };
+
+EXAMPLE 2: Owner of a resource
+------------------------------
+Only the author can edit a post:
+
+  export const updatePost = async (req, res) => {
+    const postId = Number(req.params.id);
+
+    const post = await prisma.post.findUnique({ where: { id: postId } });
+    if (!post) {
+      return res.status(404).json({ success: false, message: "Post not found" });
+    }
+
+    if (post.authorId !== req.user.id && req.user.role !== "ADMIN") {
+      return res.status(403).json({ success: false, message: "Not your post" });
+    }
+
+    const updated = await prisma.post.update({
+      where: { id: postId },
+      data: { title: req.body.title, content: req.body.content },
+    });
+    res.json({ success: true, data: updated });
+  };
+
+SECURITY RULE: NEVER TRUST THE CLIENT FOR IDENTITY
+--------------------------------------------------
+Always take the user's id and role from the VERIFIED token (req.user),
+never from req.body or the URL.
+
+  BAD : const userId = req.body.userId;   // client can lie!
+  GOOD: const userId = req.user.id;       // came from the verified JWT
+
+Also never let users set their own role at registration.
+Notice the register code only takes name, email and password; role
+defaults to USER. Create admins manually, via a seed script, or through
+an admin-only route.
+
+COMMON MISTAKE: only hiding buttons in the frontend
+---------------------------------------------------
+Hiding the "Delete" button for normal users is only for looks. Anyone
+can send the request directly with curl or Postman. The BACKEND must
+enforce the rules.
+
+
+=====================================================================
+27. ROLE BASED ACCESS  (RBAC)
+=====================================================================
+
+WHAT IS IT?
+-----------
+Role Based Access Control gives each user a ROLE, and each role has a
+set of allowed actions. Instead of deciding per person, you decide per
+role.
+
+ANALOGY
+-------
+In a hospital: doctors, nurses, receptionists and admins each have
+different access. When someone new joins as a nurse, you just assign
+the "nurse" role - you don't hand-pick every permission.
+
+EXAMPLE ROLES
+-------------
+  USER      - can read content and manage their own data
+  MODERATOR - can also remove other people's comments
+  ADMIN     - full access, can manage users
+
+Your platform might use roles like PLAYER, SUPPORT, ADMIN or
+SUPER_ADMIN - the same idea applies to back-office tools.
+
+PERMISSION MATRIX (design it on paper first)
+--------------------------------------------
+  Action                 USER   MODERATOR   ADMIN
+  ---------------------  -----  ----------  -----
+  View own profile        yes     yes         yes
+  Edit own profile        yes     yes         yes
+  Delete any comment      no      yes         yes
+  List all users          no      no          yes
+  Delete a user           no      no          yes
+  Change user role        no      no          yes
+
+STEP 1: Roles in the schema
+---------------------------
+  enum Role {
+    USER
+    MODERATOR
+    ADMIN
+  }
+  (Already shown earlier; add MODERATOR and migrate again if needed.)
+
+STEP 2: A reusable authorize middleware
+---------------------------------------
+This is a "middleware factory": a function that RETURNS a middleware.
+
+  // src/middleware/authorize.js
+  export const authorize = (...allowedRoles) => {
+    return (req, res, next) => {
+      if (!req.user) {
+        return res
+          .status(401)
+          .json({ success: false, message: "Not authenticated" });
+      }
+
+      if (!allowedRoles.includes(req.user.role)) {
+        return res.status(403).json({
+          success: false,
+          message: "You do not have permission to do this",
+        });
+      }
+
+      next();
+    };
+  };
+
+STEP 3: Use it on routes
+------------------------
+  // src/routes/users.js
+  import { Router } from "express";
+  import { authenticate } from "../middleware/authenticate.js";
+  import { authorize } from "../middleware/authorize.js";
+  import {
+    getUsers, getUserById, updateUser, deleteUser,
+  } from "../controllers/userController.js";
+
+  const router = Router();
+
+  // every route below needs a logged-in user
+  router.use(authenticate);
+
+  router.get("/", authorize("ADMIN"), getUsers);                 // admin only
+  router.get("/:id", getUserById);                               // any logged-in user
+  router.patch("/:id", updateUser);                              // owner/admin check inside controller
+  router.delete("/:id", authorize("ADMIN"), deleteUser);         // admin only
+
+  export default router;
+
+  router.use(authenticate) protects everything defined after it in
+  this router. Order matters, as always!
+
+MULTIPLE ROLES ALLOWED
+  router.delete("/comments/:id", authorize("MODERATOR", "ADMIN"), removeComment);
+
+ADMIN-ONLY: CHANGE A USER'S ROLE
+--------------------------------
+  // PATCH /users/:id/role
+  export const changeRole = async (req, res) => {
+    const id = Number(req.params.id);
+    const { role } = req.body;
+
+    if (!["USER", "MODERATOR", "ADMIN"].includes(role)) {
+      return res.status(400).json({ success: false, message: "Invalid role" });
+    }
+
+    const user = await prisma.user.update({
+      where: { id },
+      data: { role },
+      select: { id: true, name: true, role: true },
+    });
+    res.json({ success: true, data: user });
+  };
+
+  router.patch("/:id/role", authorize("ADMIN"), changeRole);
+
+CREATING THE FIRST ADMIN (seed script)
+--------------------------------------
+Nobody can register as admin, so create one yourself:
+
+  // prisma/seed.js
+  import "dotenv/config";
+  import bcrypt from "bcrypt";
+  import { prisma } from "../src/prisma.js";
+
+  const password = await bcrypt.hash("ChangeMe12345", 12);
+
+  await prisma.user.upsert({
+    where: { email: "admin@example.com" },
+    update: {},
+    create: { name: "Admin", email: "admin@example.com", password, role: "ADMIN" },
+  });
+
+  console.log("Admin ready");
+  await prisma.$disconnect();
+
+Run it with:  npx tsx prisma/seed.js
+(Change that password immediately in any real environment, and never
+commit real credentials.)
+
+IMPORTANT ABOUT ROLES INSIDE THE JWT
+------------------------------------
+If you put the role in the JWT payload and then change a user's role in
+the database, the OLD role stays inside the token until it expires.
+Two fixes:
+  - Keep access tokens short-lived (e.g. 15 min), or
+  - Load the user from the database in authenticate (as we did) and use
+    req.user.role from the database - always fresh.
+Our authenticate middleware already does the second one.
+
+FULL REQUEST FLOW
+-----------------
+  DELETE /users/5
+     |
+  express.json()
+     |
+  authenticate   -> verify JWT, load user, set req.user   (else 401)
+     |
+  authorize("ADMIN") -> is req.user.role ADMIN?           (else 403)
+     |
+  deleteUser controller -> prisma.user.delete(...)
+     |
+  204 No Content
+
+  Any error -> next(err) -> global error handler
+
+TESTING THE RBAC
+----------------
+  1. Register a normal user and log in -> token A
+  2. Seed an admin and log in            -> token B
+  3. GET /users with token A  -> 403 Forbidden
+  4. GET /users with token B  -> 200 OK
+  5. GET /users with no token -> 401 Unauthorized
+  6. DELETE /users/5 with token A -> 403, with token B -> 204
+
+BEYOND ROLES (just to know)
+---------------------------
+- Permission-based access: instead of roles, check specific
+  permissions like "user:delete" or "report:view" (more flexible; roles
+  become groups of permissions).
+- Policy/ownership rules: "can edit if you own it".
+- Libraries: CASL, Casbin. Not needed for now.
+- OAuth / social login (Google, GitHub) with Passport.js or Auth.js -
+  later topics.
+
+
+=====================================================================
+SECURITY CHECKLIST FOR AUTH
+=====================================================================
+[ ] Passwords hashed with bcrypt (cost 10-12) - never stored plain
+[ ] JWT secret is long, random, stored in .env, and not in Git
+[ ] Tokens have an expiry
+[ ] Same error message for wrong email / wrong password
+[ ] Password hash never returned in any response
+[ ] Role never taken from the request body at registration
+[ ] User id taken from req.user, never from the client
+[ ] Authorization checked on the BACKEND for every protected route
+[ ] HTTPS in production; cookies are httpOnly + secure + sameSite
+[ ] Rate limiting on /auth/login and /auth/register
+[ ] Validate inputs (email format, password length) - full validation
+    comes in Section 5
+
+
+=====================================================================
+SECTION 4 - QUICK REVISION CHEAT SHEET
+=====================================================================
+
+Authentication  Proving who you are. Register (hash + save) -> login
+                (compare + issue token) -> send token on each request.
+                Wrong/missing token = 401.
+JWT             header.payload.signature. Signed, NOT encrypted. Created
+                with jwt.sign(payload, secret, { expiresIn }), checked
+                with jwt.verify(). Sent as "Authorization: Bearer <token>"
+                or in an httpOnly cookie. Short access token + refresh
+                token for real apps.
+Password        bcrypt.hash(password, 12) to store; bcrypt.compare(plain,
+Hashing         hash) to check. One-way, salted, slow on purpose. Never
+                MD5/SHA1/plain text.
+Authorization   What you may do. Runs after authenticate. Role checks and
+                ownership checks. Not allowed = 403.
+RBAC            Users have roles (USER, ADMIN...). authorize("ADMIN")
+                middleware factory protects routes. Set role on the
+                server, never from the client.
+
+
+=====================================================================
+PRACTICE EXERCISES
+=====================================================================
+ 1. Add password and role to the User model, migrate, and build
+    POST /auth/register and POST /auth/login.
+ 2. Build the authenticate middleware and a protected GET /auth/me.
+ 3. Test: no token, wrong token, expired token (set expiresIn "10s" and
+    wait) and confirm you get 401 each time.
+ 4. Create the authorize middleware and make GET /users admin-only.
+ 5. Seed an admin user and test with both a normal user token and an
+    admin token.
+ 6. Add ownership rules: a user can update/delete only their own posts;
+    an admin can manage any post.
+ 7. Add PATCH /users/:id/role (admin only).
+ 8. Add express-rate-limit on /auth/login (e.g. 5 attempts per minute).
+ 9. Move the token into an httpOnly cookie and add POST /auth/logout.
+10. Challenge: add refresh tokens (store them hashed in a RefreshToken
+    table) and a POST /auth/refresh endpoint.
+
+
+=====================================================================
+COMMON PROBLEMS AND FIXES
+=====================================================================
+- "secretOrPrivateKey must have a value"
+    JWT_SECRET is missing. Check .env and that dotenv is loaded
+    (import "dotenv/config" at the top of your entry file).
+- Always getting "Invalid token"
+    Header must be exactly:  Authorization: Bearer <token>
+    (word Bearer, one space, then the token, no quotes).
+- "Illegal arguments: undefined, string" from bcrypt.compare
+    user.password is undefined - the user wasn't found, or you didn't
+    select the password field. Check the user exists first.
+- bcrypt fails to install
+    Use bcryptjs instead (same functions, no native build).
+- Always 403 for an admin
+    Roles are case-sensitive: "ADMIN" vs "admin". Make sure the enum and
+    your authorize("ADMIN") match.
+- Cookie not being set from the frontend
+    Need credentials: true in CORS, credentials: "include" in fetch, and
+    sameSite/secure settings that fit your domains.
+- Role change not taking effect
+    The role is cached in the old JWT. Load the user from the database
+    in authenticate (as shown) or wait for token expiry.
+
+
+=====================================================================
+WHAT'S NEXT
+=====================================================================
+Section 5: File Upload, Validation, Pagination, Search, Sorting and
+Transactions. You will make your API safer (validation) and more
+practical (search, pagination, uploads).
+
+Ask me to explain Section 5 whenever you are ready.
+=====================================================================
