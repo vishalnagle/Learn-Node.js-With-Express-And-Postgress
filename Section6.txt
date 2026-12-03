@@ -1,0 +1,1356 @@
+=====================================================================
+ NODE.JS ROADMAP - SECTION 6: PRODUCTION READY
+=====================================================================
+
+Topics covered:
+  34. Deployment
+  35. Docker
+  36. Security
+  37. Performance
+  38. Scaling
+  39. Redis
+  40. WebSockets
+
+Until now your API ran on your laptop. This section is about taking it
+to the real world: ship it, protect it, make it fast, let it handle
+many users, and add real-time features.
+
+This continues the Express + Prisma project (ES modules, Prisma 7 style
+from Section 3).
+
+
+=====================================================================
+34. DEPLOYMENT
+=====================================================================
+
+WHAT IS IT?
+-----------
+Deployment = putting your app on a server that is always on and
+reachable from the internet, so real users can use it.
+
+ANALOGY
+-------
+Cooking a dish at home (development) vs opening a restaurant (production):
+it must open every day, handle crowds, and not poison anyone.
+
+DEVELOPMENT vs PRODUCTION
+-------------------------
+  Development (your laptop)        Production (the server)
+  - node --watch, auto-restart     - runs stable, restarts on crash
+  - debug logs, detailed errors    - clean logs, hidden error details
+  - local database                 - managed, backed-up database
+  - http://localhost:3000          - https://api.yourapp.com
+  - secrets in your .env           - secrets in the host's settings
+
+WAYS TO DEPLOY
+--------------
+1) PaaS (Platform as a Service) - easiest, good for beginners
+     Render, Railway, Fly.io, Heroku-like platforms.
+     Connect your GitHub repo, set environment variables, click deploy.
+2) Cloud VM (VPS) - you manage everything
+     AWS EC2, DigitalOcean Droplet, Hetzner, Linode.
+     You install Node, run the app, set up Nginx + HTTPS.
+3) Containers - Docker on any host, or managed container services
+     AWS ECS/Fargate, Google Cloud Run, Azure Container Apps,
+     Kubernetes (later).
+4) Serverless - functions that run on demand
+     AWS Lambda, Vercel/Netlify functions. Good for small APIs; has
+     special rules for database connections.
+
+For learning: start with a PaaS (Render/Railway), later try a VPS and
+Docker.
+
+DEPLOYMENT CHECKLIST (before you ship)
+--------------------------------------
+[ ] package.json has a "start" script:  "start": "node src/index.js"
+    (or the tsx command from Section 3 - see the Docker section)
+[ ] App reads the port from the environment:
+      const PORT = process.env.PORT || 3000;
+[ ] App listens on all interfaces when containerized:
+      app.listen(PORT, "0.0.0.0")
+[ ] All secrets are environment variables (DATABASE_URL, JWT_SECRET...)
+[ ] .env and node_modules are in .gitignore
+[ ] NODE_ENV=production is set
+[ ] Database migrations are applied:  npx prisma migrate deploy
+[ ] A health check route exists:
+      app.get("/health", (req, res) => res.json({ status: "ok" }));
+[ ] HTTPS is enabled (most platforms do this for you)
+[ ] Logging is set up
+[ ] Database backups are enabled
+[ ] CORS only allows your real frontend domain
+
+ENVIRONMENT VARIABLES
+---------------------
+Config that changes per environment lives OUTSIDE the code.
+
+  NODE_ENV=production
+  PORT=3000
+  DATABASE_URL=postgresql://user:pass@db-host:5432/mydb
+  JWT_SECRET=...long random string...
+  FRONTEND_URL=https://app.yourapp.com
+
+Never hardcode secrets in code and never commit .env.
+Good habit: commit a ".env.example" file with fake values so others know
+which variables are needed.
+
+CONFIG FILE EXAMPLE (fail fast if something is missing)
+  // src/config.js
+  import "dotenv/config";
+
+  const required = ["DATABASE_URL", "JWT_SECRET"];
+  for (const key of required) {
+    if (!process.env[key]) {
+      throw new Error(`Missing environment variable: ${key}`);
+    }
+  }
+
+  export const config = {
+    port: Number(process.env.PORT) || 3000,
+    nodeEnv: process.env.NODE_ENV || "development",
+    jwtSecret: process.env.JWT_SECRET,
+    frontendUrl: process.env.FRONTEND_URL || "http://localhost:3001",
+  };
+
+TYPICAL PaaS DEPLOY STEPS (Render/Railway style)
+------------------------------------------------
+  1. Push your code to GitHub.
+  2. Create a new "Web Service" and connect the repo.
+  3. Build command:  npm install && npx prisma generate
+     Start command:  npx prisma migrate deploy && npm start
+  4. Add environment variables in the dashboard.
+  5. Create a managed PostgreSQL database and copy its URL into
+     DATABASE_URL.
+  6. Deploy, then open /health to confirm it works.
+(Menu names differ per platform; the idea is always the same.)
+
+IMPORTANT: migrations in production
+-----------------------------------
+  Development:  npx prisma migrate dev     (creates + applies, may reset)
+  Production:   npx prisma migrate deploy  (only applies existing
+                                            migration files, safe)
+Never run "migrate dev" or "migrate reset" against a production
+database.
+
+RUNNING ON A VPS (manual way, for understanding)
+------------------------------------------------
+  1. Install Node.js, Git, Nginx on the server.
+  2. git clone your repo, npm ci, set env variables.
+  3. Run with a process manager so it restarts on crash and on reboot:
+       npm install -g pm2
+       pm2 start src/index.js --name my-api
+       pm2 save
+       pm2 startup
+  4. Put Nginx in front as a reverse proxy (see below).
+  5. Get a free HTTPS certificate with Let's Encrypt (certbot).
+
+WHAT IS A REVERSE PROXY?
+------------------------
+A server (Nginx) that sits in front of your Node app. Users talk to
+Nginx; Nginx forwards requests to Node.
+  Benefits: HTTPS handling, serving static files fast, compression,
+  load balancing across several Node processes, hiding your app port.
+
+  # simple Nginx config
+  server {
+    listen 80;
+    server_name api.yourapp.com;
+
+    location / {
+      proxy_pass http://127.0.0.1:3000;
+      proxy_set_header Host $host;
+      proxy_set_header X-Real-IP $remote_addr;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-Proto $scheme;
+    }
+  }
+
+  Because of the proxy, tell Express to trust it so req.ip and secure
+  cookies work properly:
+    app.set("trust proxy", 1);
+
+GRACEFUL SHUTDOWN
+-----------------
+When the platform stops/restarts your app it sends SIGTERM. Finish the
+requests in progress and close connections instead of dying abruptly:
+
+  const server = app.listen(PORT);
+
+  const shutdown = async (signal) => {
+    console.log(`${signal} received, shutting down...`);
+    server.close(async () => {
+      await prisma.$disconnect();
+      process.exit(0);
+    });
+    // force exit if it takes too long
+    setTimeout(() => process.exit(1), 10000).unref();
+  };
+
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
+
+CI/CD (just to know)
+--------------------
+CI = Continuous Integration: on every push, automatically install,
+lint and test.
+CD = Continuous Deployment: if tests pass, automatically deploy.
+Tool: GitHub Actions. Simple pipeline:
+  push -> install -> test -> build -> deploy
+
+  # .github/workflows/ci.yml
+  name: CI
+  on: [push, pull_request]
+  jobs:
+    test:
+      runs-on: ubuntu-latest
+      steps:
+        - uses: actions/checkout@v4
+        - uses: actions/setup-node@v4
+          with:
+            node-version: 22
+        - run: npm ci
+        - run: npm test --if-present
+
+(Use the Node version that matches your project; check GitHub Actions
+docs for the latest action versions.)
+
+
+=====================================================================
+35. DOCKER
+=====================================================================
+
+WHAT IS IT?
+-----------
+Docker packages your app together with EVERYTHING it needs (Node
+version, dependencies, system libraries) into a single unit called a
+CONTAINER. It runs the same way on any machine.
+
+ANALOGY
+-------
+A shipping container. Whatever is inside, the container has a standard
+shape that any ship, truck or crane can carry. "It works on my machine"
+becomes "it works on every machine".
+
+KEY WORDS
+---------
+  Image       the blueprint/template (like a recipe or a class)
+  Container   a running instance of an image (like the cooked dish or
+              an object)
+  Dockerfile  text file with instructions to build an image
+  Registry    storage for images (Docker Hub, GitHub Container Registry)
+  Volume      storage that survives after the container is deleted
+  Docker Compose  tool to run several containers together (app + db +
+              redis) from one file
+
+WHY DOCKER?
+-----------
+- Same environment in development, testing and production
+- Easy setup for teammates: one command starts everything
+- Run Postgres/Redis locally without installing them
+- Standard way to deploy to cloud platforms
+
+INSTALL
+-------
+Install Docker Desktop (Windows/macOS) or Docker Engine (Linux).
+Check:  docker --version
+
+BASIC COMMANDS
+--------------
+  docker build -t my-api .                 build an image from Dockerfile
+  docker run -p 3000:3000 my-api           run it (host:container ports)
+  docker run -d --name api -p 3000:3000 --env-file .env my-api
+                                           run in background with env
+  docker ps                                running containers
+  docker ps -a                             all containers
+  docker logs -f api                       follow logs
+  docker exec -it api sh                   open a shell inside
+  docker stop api  /  docker rm api        stop / remove container
+  docker images                            list images
+  docker rmi my-api                        remove image
+
+DOCKERFILE FOR YOUR APP
+-----------------------
+  # Dockerfile
+  FROM node:22-slim
+
+  # Prisma needs OpenSSL
+  RUN apt-get update -y && apt-get install -y openssl && rm -rf /var/lib/apt/lists/*
+
+  WORKDIR /app
+
+  # 1) copy only package files first -> Docker caches the npm install
+  COPY package*.json ./
+  RUN npm ci
+
+  # 2) copy the rest of the code
+  COPY . .
+
+  # 3) generate the Prisma client
+  RUN npx prisma generate
+
+  ENV NODE_ENV=production
+  EXPOSE 3000
+
+  # apply migrations, then start the app
+  CMD ["sh", "-c", "npx prisma migrate deploy && npx tsx src/index.js"]
+
+Explanation:
+  FROM        the base image (Node on a small Debian)
+  WORKDIR     the folder inside the container
+  COPY        copy files from your project into the image
+  RUN         run a command while BUILDING the image
+  ENV         set an environment variable
+  EXPOSE      documents the port the app uses
+  CMD         the command run when the container STARTS
+
+Notes for your setup:
+- We use "npm ci" (clean, exact install from package-lock.json).
+- The generated Prisma 7 client is TypeScript, so we start the app with
+  tsx. tsx is in devDependencies in Section 3, so here we install all
+  dependencies. For a leaner image, move tsx to "dependencies".
+- Use a Node version that is supported by your Prisma version (check the
+  Prisma docs; Node 22 LTS or newer is a safe choice).
+- Alpine images (node:22-alpine) are smaller but can cause Prisma/OpenSSL
+  and native-module issues for beginners; "slim" is easier.
+
+.dockerignore  (keeps the image small and secrets out)
+  node_modules
+  npm-debug.log
+  .env
+  .git
+  uploads
+  Dockerfile
+  docker-compose.yml
+
+WHY COPY package.json FIRST? (layer caching)
+--------------------------------------------
+Docker builds in layers and reuses unchanged layers. Dependencies change
+rarely, code changes often. If package files are copied first, "npm ci"
+is cached until you add a dependency, so rebuilds take seconds.
+
+DOCKER COMPOSE: APP + POSTGRES + REDIS TOGETHER
+-----------------------------------------------
+  # docker-compose.yml
+  services:
+    api:
+      build: .
+      ports:
+        - "3000:3000"
+      environment:
+        NODE_ENV: production
+        PORT: 3000
+        DATABASE_URL: postgresql://postgres:mypassword@db:5432/myapp?schema=public
+        REDIS_URL: redis://redis:6379
+        JWT_SECRET: change-me-in-real-life
+      depends_on:
+        db:
+          condition: service_healthy
+        redis:
+          condition: service_started
+
+    db:
+      image: postgres:17
+      environment:
+        POSTGRES_PASSWORD: mypassword
+        POSTGRES_DB: myapp
+      volumes:
+        - pgdata:/var/lib/postgresql/data
+      healthcheck:
+        test: ["CMD-SHELL", "pg_isready -U postgres"]
+        interval: 5s
+        timeout: 5s
+        retries: 10
+
+    redis:
+      image: redis:7
+
+  volumes:
+    pgdata:
+
+Key points:
+- Inside Compose, services reach each other by SERVICE NAME:
+  the host is "db" (not localhost) and "redis".
+- "volumes" keeps Postgres data when the container is removed.
+- Use real secrets via an .env file or secret manager, not hardcoded
+  values like above.
+
+Commands:
+  docker compose up --build        build + start everything
+  docker compose up -d             start in background
+  docker compose logs -f api       follow the api logs
+  docker compose down              stop and remove containers
+  docker compose down -v           ALSO delete volumes (wipes the DB!)
+
+MULTI-STAGE BUILD (smaller production images - to know)
+-------------------------------------------------------
+Build in one stage, copy only what you need into a clean final stage.
+This keeps dev tools and build files out of the final image. Learn it
+after the basics.
+
+DOCKER BEST PRACTICES
+---------------------
+- Use a specific version tag (node:22-slim), not "latest"
+- Add a .dockerignore
+- Do not put secrets in the image or Dockerfile
+- Run as a non-root user when possible (USER node)
+- One main process per container
+- Keep images small
+
+
+=====================================================================
+36. SECURITY
+=====================================================================
+
+WHAT IS IT?
+-----------
+Protecting your API and your users' data from attackers. Security is
+not one feature; it is many small habits added together.
+
+ANALOGY
+-------
+Securing a house: strong door (authentication), locks on each room
+(authorization), CCTV (logging), no spare keys under the mat (secrets),
+and fixing a broken window quickly (updating dependencies).
+
+You already learned several security topics: password hashing, JWT,
+authorization, validation. Here is the rest.
+
+1) HELMET - secure HTTP headers
+-------------------------------
+  npm install helmet
+  import helmet from "helmet";
+  app.use(helmet());
+
+Adds protective headers (against clickjacking, MIME sniffing, etc.).
+
+2) CORS - control who can call your API from a browser
+------------------------------------------------------
+Browsers block a website from calling a different domain's API unless
+that API allows it (CORS).
+
+  npm install cors
+  import cors from "cors";
+
+  app.use(cors({
+    origin: process.env.FRONTEND_URL,    // only YOUR frontend
+    credentials: true,                   // if you use cookies
+  }));
+
+Do NOT use cors() with origin "*" for private APIs. Note: CORS only
+protects browsers; tools like curl ignore it, so it is NOT a
+replacement for authentication.
+
+3) RATE LIMITING - stop abuse and brute-force
+---------------------------------------------
+  npm install express-rate-limit
+  import rateLimit from "express-rate-limit";
+
+  // general limit
+  app.use(rateLimit({
+    windowMs: 15 * 60 * 1000,      // 15 minutes
+    limit: 300,                    // 300 requests per IP per window
+    standardHeaders: true,
+    legacyHeaders: false,
+  }));
+
+  // stricter limit for login
+  const loginLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 5,
+    message: { success: false, message: "Too many attempts, try again later" },
+  });
+  router.post("/login", loginLimiter, login);
+
+When you run multiple servers, store the counters in Redis (shared)
+instead of memory (see the Redis topic). Remember "trust proxy" when
+behind Nginx/a load balancer, otherwise all users look like one IP.
+
+4) LIMIT REQUEST SIZE
+---------------------
+  app.use(express.json({ limit: "100kb" }));
+
+Stops attackers sending giant bodies to exhaust memory.
+
+5) SQL INJECTION
+----------------
+Prisma uses parameterized queries, so normal Prisma calls are safe.
+Danger appears when you use raw SQL with string concatenation:
+  BAD : prisma.$queryRawUnsafe(`SELECT * FROM "User" WHERE email = '${email}'`)
+  GOOD: prisma.$queryRaw`SELECT * FROM "User" WHERE email = ${email}`
+        (tagged template - values are parameterized)
+
+6) XSS (Cross-Site Scripting)
+-----------------------------
+Attacker stores <script>...</script> in your database; when displayed in
+a browser it runs and can steal tokens.
+  - Validate input; escape/sanitize HTML output
+  - React/Next.js escape text by default; avoid
+    dangerouslySetInnerHTML with untrusted data
+  - Prefer httpOnly cookies for tokens
+  - Add a Content-Security-Policy (helmet helps)
+
+7) CSRF (Cross-Site Request Forgery)
+------------------------------------
+When you use COOKIES for auth, another website can trick the browser
+into sending your cookie to your API. Protect with:
+  - sameSite cookies ("lax" or "strict")
+  - CSRF tokens for sensitive forms
+  - Checking the Origin header
+(Using the Authorization header with a token avoids most CSRF issues.)
+
+8) SECRETS MANAGEMENT
+---------------------
+- Never commit .env or keys to Git. If you did, ROTATE the secret
+  immediately (deleting the commit is not enough).
+- Use different secrets for dev/staging/production.
+- Use the host's secret store or a secrets manager in production.
+
+9) DEPENDENCY SECURITY
+----------------------
+  npm audit               check for known vulnerabilities
+  npm audit fix           apply safe fixes
+  npm outdated            list old packages
+- Keep dependencies updated, commit package-lock.json, use "npm ci".
+- Use fewer, well-maintained packages. Enable Dependabot on GitHub.
+
+10) ERROR HANDLING AND LOGGING
+------------------------------
+- Never send stack traces to clients in production
+- Never log passwords, tokens or full credit-card numbers
+- Log security events: failed logins, permission denied
+
+11) OTHER IMPORTANT HABITS
+--------------------------
+- HTTPS everywhere
+- Hide the framework: app.disable("x-powered-by") (helmet does this)
+- Principle of least privilege: the database user your app uses should
+  not be a superuser; give each role only the access it needs
+- Validate file uploads (Section 5)
+- Return the same message for "wrong email" and "wrong password"
+- Hash passwords (bcrypt), short-lived JWTs, refresh token rotation
+- Check authorization on EVERY endpoint, including "get by id": make sure
+  users can only access THEIR OWN data (this missing check is called
+  IDOR / Broken Access Control, one of the most common real-world bugs)
+- Backups and a tested restore process
+
+OWASP TOP 10
+------------
+A list of the most common web security risks (broken access control,
+injection, cryptographic failures, misconfiguration, vulnerable
+components, authentication failures...). Search "OWASP Top 10" and
+skim it; it is a very good checklist and a common interview topic.
+
+A SECURE APP SETUP (put together)
+---------------------------------
+  import express from "express";
+  import helmet from "helmet";
+  import cors from "cors";
+  import rateLimit from "express-rate-limit";
+
+  const app = express();
+
+  app.set("trust proxy", 1);
+  app.use(helmet());
+  app.use(cors({ origin: process.env.FRONTEND_URL, credentials: true }));
+  app.use(rateLimit({ windowMs: 15 * 60 * 1000, limit: 300 }));
+  app.use(express.json({ limit: "100kb" }));
+
+
+=====================================================================
+37. PERFORMANCE
+=====================================================================
+
+WHAT IS IT?
+-----------
+Making your API respond quickly and use fewer resources.
+
+RULE #1: MEASURE BEFORE YOU OPTIMIZE
+------------------------------------
+Don't guess. Find the real slow part first, then fix that. "Premature
+optimization is the root of all evil."
+
+ANALOGY
+-------
+If a restaurant is slow, first find the bottleneck: is it the kitchen,
+the waiters, or the billing counter? Hiring more waiters does not help
+if the kitchen is the problem.
+
+WHERE IS THE TIME USUALLY SPENT?
+--------------------------------
+In most APIs, 80-90% of the time is the DATABASE and external API calls,
+not Node itself. So start there.
+
+1) DATABASE PERFORMANCE
+-----------------------
+a) INDEXES - the biggest win. Index columns you filter, join or sort by.
+     model Post {
+       ...
+       authorId Int
+       @@index([authorId])
+       @@index([createdAt])
+     }
+   Check how Postgres runs a query:
+     EXPLAIN ANALYZE SELECT * FROM "Post" WHERE "authorId" = 5;
+   "Seq Scan" on a big table = slow (no index used);
+   "Index Scan" = good.
+
+b) AVOID THE N+1 QUERY PROBLEM
+   Bad: 1 query for 50 posts, then 50 more queries (one per post) for
+   authors = 51 queries.
+     const posts = await prisma.post.findMany();
+     for (const p of posts) {
+       p.author = await prisma.user.findUnique({ where: { id: p.authorId } }); // N queries!
+     }
+   Good: one query with include (Prisma joins/batches it):
+     const posts = await prisma.post.findMany({ include: { author: true } });
+
+c) SELECT ONLY WHAT YOU NEED
+     prisma.user.findMany({ select: { id: true, name: true } });
+   Don't fetch big text columns and every field when not needed.
+
+d) PAGINATE every list (Section 5). Never return unlimited rows.
+
+e) USE Promise.all for independent queries (run in parallel):
+     const [users, total] = await Promise.all([
+       prisma.user.findMany(...),
+       prisma.user.count(),
+     ]);
+
+f) CONNECTION POOLING. Opening a DB connection is slow, so apps reuse a
+   pool of connections. Use ONE shared PrismaClient (Section 3). On many
+   servers or serverless, use a pooler like PgBouncer so you don't run
+   out of Postgres connections.
+
+2) CACHING
+----------
+Store results of expensive/frequent reads so you don't recompute them.
+(See Redis topic.) Also HTTP caching headers for static/public data:
+  res.set("Cache-Control", "public, max-age=60");
+
+3) COMPRESSION
+--------------
+  npm install compression
+  import compression from "compression";
+  app.use(compression());
+Shrinks JSON/text responses with gzip (often done by Nginx/CDN instead).
+
+4) DON'T BLOCK THE EVENT LOOP  (remember Section 1!)
+----------------------------------------------------
+Node runs your JavaScript on ONE thread. A heavy synchronous task
+blocks EVERY user.
+  Bad:  big loops, JSON.parse of huge data, bcrypt.hashSync,
+        fs.readFileSync in request handlers, heavy image/PDF work
+  Good: use async APIs (await bcrypt.hash, fs.promises)
+        move CPU-heavy work to worker_threads or a background job queue
+
+  // check for a blocked loop: if this is often late, the loop is busy
+  setInterval(() => { /* ... */ }, 100);
+
+5) USE BACKGROUND JOBS FOR SLOW WORK
+------------------------------------
+Don't make the user wait for emails, reports, image processing or
+webhooks. Respond quickly, do the work in the background:
+  - Queue library: BullMQ (uses Redis)
+  - Flow: API adds a job to the queue -> returns 202 Accepted -> a worker
+    process does the job.
+
+6) KEEP PAYLOADS AND RESPONSES SMALL
+------------------------------------
+Return only needed fields, paginate, avoid deeply nested giant objects.
+
+7) LOGGING AND MONITORING
+-------------------------
+- console.log is slow in hot paths; use a fast logger like pino
+    npm install pino pino-http
+    import pino from "pino";
+    export const logger = pino();
+- Measure response time (morgan or pino-http)
+- Production tools: Prometheus + Grafana, Datadog, New Relic, Sentry
+  (errors), APM tracing
+
+8) LOAD TESTING
+---------------
+Test how your API behaves under many users:
+  autocannon:  npx autocannon -c 50 -d 20 http://localhost:3000/users
+  (50 connections for 20 seconds; shows requests/second and latency)
+Other tools: k6, Artillery, wrk.
+
+9) NODE.JS TIPS
+---------------
+- Use a current LTS Node version
+- Avoid memory leaks (global arrays that only grow, unremoved listeners)
+- Use streams for big files instead of loading all in memory:
+    fs.createReadStream(path).pipe(res);
+
+PERFORMANCE QUICK WINS (in order of impact)
+-------------------------------------------
+  1. Add the right database indexes
+  2. Fix N+1 queries, select fewer fields
+  3. Add pagination
+  4. Cache hot data in Redis
+  5. Move slow tasks to background jobs
+  6. Never block the event loop
+  7. Compress responses / use a CDN for static files
+
+
+=====================================================================
+38. SCALING
+=====================================================================
+
+WHAT IS IT?
+-----------
+Making your system handle MORE users and more load.
+
+ANALOGY
+-------
+A small shop gets popular. You can:
+  - Make the shop bigger with a bigger counter and faster staff
+    (VERTICAL scaling), or
+  - Open more branches with a manager sending customers to the
+    least-busy one (HORIZONTAL scaling).
+
+VERTICAL vs HORIZONTAL
+----------------------
+  Vertical (scale UP)     more CPU/RAM on ONE server
+                          + simple, no code change
+                          - has a limit, costly, single point of failure
+  Horizontal (scale OUT)  MORE servers running the same app
+                          + nearly unlimited, more reliable
+                          - app must be designed for it (stateless)
+
+STATELESS APPS (the key idea)
+-----------------------------
+For horizontal scaling, any server must be able to handle any request.
+So don't keep important state inside one server's memory:
+  - Sessions in memory       -> use JWT or Redis sessions
+  - Uploaded files on disk   -> use cloud storage (S3)
+  - In-memory cache          -> use Redis (shared)
+  - Rate-limit counters      -> use Redis (shared)
+  - Scheduled jobs (cron)    -> make sure only ONE server runs them
+                                (or use a queue/scheduler)
+This is why JWT (stateless) and cloud storage were recommended earlier.
+
+NODE.JS SCALING STEP 1: USE ALL CPU CORES
+-----------------------------------------
+One Node process uses only ONE CPU core. Machines have many cores.
+
+  A) PM2 cluster mode (easiest)
+       pm2 start src/index.js -i max
+     -i max = one process per core, with load balancing between them.
+
+  B) Node's built-in cluster module
+       import cluster from "node:cluster";
+       import os from "node:os";
+
+       if (cluster.isPrimary) {
+         for (let i = 0; i < os.availableParallelism(); i++) cluster.fork();
+         cluster.on("exit", () => cluster.fork());   // restart dead workers
+       } else {
+         // start the Express app here
+       }
+
+  C) Containers: run several containers of the same image instead.
+     (Common on cloud platforms; each container is small, you run many.)
+
+  Remember: processes do NOT share memory, which is again why you need
+  stateless design + Redis.
+
+NODE.JS SCALING STEP 2: LOAD BALANCER
+-------------------------------------
+Distributes incoming requests across several servers/containers.
+
+  Users -> Load Balancer -> Server 1
+                         -> Server 2
+                         -> Server 3
+
+  Tools: Nginx, HAProxy, cloud load balancers (AWS ALB, GCP LB).
+  Strategies: round-robin, least connections, IP hash.
+  It also performs HEALTH CHECKS (your /health route!) and stops sending
+  traffic to unhealthy servers.
+
+  # nginx load balancing example
+  upstream api_servers {
+    server 10.0.0.11:3000;
+    server 10.0.0.12:3000;
+    server 10.0.0.13:3000;
+  }
+  server {
+    listen 80;
+    location / { proxy_pass http://api_servers; }
+  }
+
+  Note: WebSockets across many servers need extra care (see WebSockets).
+
+SCALING THE DATABASE (usually the real bottleneck)
+--------------------------------------------------
+Your Node servers are easy to multiply, but they all share ONE database.
+Options, from simple to complex:
+  1. Optimize queries + add indexes (always first!)
+  2. Cache with Redis (fewer DB reads)
+  3. Connection pooling (PgBouncer)
+  4. Bigger database machine (vertical)
+  5. Read replicas: copies of the DB for reads; the main DB handles
+     writes. (Replicas can lag slightly behind.)
+  6. Partitioning big tables (by date, etc.)
+  7. Sharding: split data across several databases (complex - last
+     resort)
+
+OTHER SCALING TOOLS
+-------------------
+  CDN             serve images/static files from servers near the user
+                  (Cloudflare, CloudFront)
+  Message queues  absorb spikes, process in the background
+                  (BullMQ, RabbitMQ, Kafka, SQS)
+  Auto-scaling    cloud adds/removes servers based on CPU/traffic
+  Rate limiting   protect the system from overload
+
+ARCHITECTURE STYLES (just to know)
+----------------------------------
+  Monolith       one app with everything. Simple. Great to start with and
+                 enough for most products. Scale it horizontally.
+  Microservices  many small services. Better for huge teams/systems, but
+                 adds a lot of complexity. Don't start here.
+
+SCALING MINDSET
+---------------
+  1. Measure and find the bottleneck
+  2. Optimize the code and queries
+  3. Cache
+  4. Make the app stateless
+  5. Run more instances behind a load balancer
+  6. Scale the database carefully
+Most apps never need steps beyond 4-5.
+
+
+=====================================================================
+39. REDIS
+=====================================================================
+
+WHAT IS IT?
+-----------
+Redis is an extremely fast, in-memory data store. It keeps data in RAM
+(optionally saving to disk), as simple key-value pairs and other
+structures. It is commonly used as a cache, a session store, a rate
+limiter, a message broker and a job queue backend.
+
+ANALOGY
+-------
+PostgreSQL is the big warehouse in the basement (huge, permanent, slower
+to fetch from). Redis is the shelf right next to the counter: small, very
+quick, and perfect for the things people ask for all the time.
+
+WHY REDIS?
+----------
+- Reading from RAM: very low latency (often under a millisecond)
+- Shared between all your servers (unlike in-process memory)
+- Built-in expiry (TTL): data deletes itself after a time
+- Rich data types, atomic operations (INCR)
+
+REDIS DATA TYPES
+----------------
+  String      "key" -> "value"      (also numbers, JSON text)
+  Hash        like an object        { name: "Amit", age: "25" }
+  List        ordered list          (queues)
+  Set         unique items
+  Sorted Set  unique items with a score (leaderboards!)
+  Pub/Sub     publish / subscribe messages
+  Streams     event logs
+
+RUN REDIS
+---------
+  docker run -d --name redis -p 6379:6379 redis:7
+  docker exec -it redis redis-cli
+
+redis-cli practice:
+  SET name "Amit"
+  GET name                       -> "Amit"
+  SET otp:9876543210 "482913" EX 300     -> expires in 300 seconds
+  TTL otp:9876543210             -> seconds left
+  INCR page:views                -> 1, then 2, 3 ...
+  DEL name
+  EXISTS name
+  KEYS *                         (debug only; never in production)
+  HSET user:1 name Amit age 25
+  HGETALL user:1
+  LPUSH jobs "email1"   /  RPOP jobs
+  SADD tags "node" "redis"  /  SMEMBERS tags
+  ZADD leaderboard 100 amit 250 riya
+  ZREVRANGE leaderboard 0 2 WITHSCORES   -> top 3
+
+USING REDIS FROM NODE
+---------------------
+  npm install redis
+
+  // src/redis.js
+  import { createClient } from "redis";
+
+  export const redis = createClient({
+    url: process.env.REDIS_URL || "redis://localhost:6379",
+  });
+
+  redis.on("error", (err) => console.error("Redis error:", err));
+
+  await redis.connect();       // top-level await works in ES modules
+
+Basic usage:
+  await redis.set("greeting", "hello");
+  const value = await redis.get("greeting");           // "hello"
+
+  await redis.set("otp:user1", "482913", { EX: 300 }); // expires in 5 min
+  await redis.del("greeting");
+  await redis.incr("counter");
+  await redis.expire("counter", 60);
+
+  Redis stores strings. For objects use JSON:
+    await redis.set("user:1", JSON.stringify(user), { EX: 60 });
+    const cached = JSON.parse(await redis.get("user:1"));
+
+(The redis package is "node-redis". Another popular client is ioredis.
+Method names/options differ slightly; check the docs of the one you use.)
+
+USE CASE 1: CACHING (cache-aside pattern)
+-----------------------------------------
+Flow:
+  1. Request comes in.
+  2. Check Redis for the data -> if found (cache HIT), return it.
+  3. If not found (cache MISS), query the database.
+  4. Save the result in Redis with a TTL, return it.
+
+  export const getProducts = async (req, res) => {
+    const cacheKey = "products:all";
+
+    const cached = await redis.get(cacheKey);
+    if (cached) {
+      return res.json({ success: true, source: "cache", data: JSON.parse(cached) });
+    }
+
+    const products = await prisma.product.findMany();
+    await redis.set(cacheKey, JSON.stringify(products), { EX: 60 });
+
+    res.json({ success: true, source: "db", data: products });
+  };
+
+CACHE INVALIDATION (the hard part)
+----------------------------------
+"There are only two hard things in computer science: cache invalidation
+and naming things."
+When data changes, the cache becomes stale. Options:
+  - Short TTL (accept slightly old data)
+  - Delete the key when data changes:
+      await prisma.product.update(...);
+      await redis.del("products:all");
+Cache data that is read OFTEN and changes RARELY. Do not cache
+user-specific private data under a shared key (include the user id in the
+key: `cart:${userId}`).
+
+USE CASE 2: RATE LIMITING (shared across servers)
+-------------------------------------------------
+  export const limit = (max, windowSec) => async (req, res, next) => {
+    const key = `rate:${req.ip}:${req.path}`;
+    const count = await redis.incr(key);
+    if (count === 1) await redis.expire(key, windowSec);
+
+    if (count > max) {
+      return res.status(429).json({ success: false, message: "Too many requests" });
+    }
+    next();
+  };
+
+  router.post("/login", limit(5, 60), login);
+(Or use the rate-limit-redis package with express-rate-limit.)
+
+USE CASE 3: OTPs AND TEMPORARY DATA
+-----------------------------------
+  await redis.set(`otp:${phone}`, otp, { EX: 300 });     // valid 5 minutes
+  const saved = await redis.get(`otp:${phone}`);
+  if (saved === enteredOtp) await redis.del(`otp:${phone}`);   // single use
+
+USE CASE 4: SESSIONS AND TOKEN BLOCKLIST
+----------------------------------------
+Store sessions or refresh tokens; on logout delete the key (this solves
+the "can't cancel a JWT" problem):
+  await redis.set(`blocked:${tokenId}`, "1", { EX: secondsUntilTokenExpires });
+  // in authenticate: if (await redis.exists(`blocked:${tokenId}`)) -> 401
+
+USE CASE 5: LEADERBOARDS (sorted set)
+-------------------------------------
+  await redis.zAdd("leaderboard", { score: 250, value: "riya" });
+  const top = await redis.zRangeWithScores("leaderboard", 0, 2, { REV: true });
+
+USE CASE 6: PUB/SUB AND QUEUES
+------------------------------
+  - Pub/Sub: send messages between servers (used to sync WebSockets
+    across servers - see next topic)
+  - BullMQ: robust job queues built on Redis
+
+REDIS GOOD PRACTICES
+--------------------
+- Always set a TTL on cache keys (so memory doesn't fill up)
+- Use clear key names with prefixes:  user:1, product:42, otp:phone
+- Never use KEYS * in production (use SCAN)
+- Don't treat Redis as your main database for critical data unless you
+  configure persistence and understand the trade-offs
+- Protect Redis: password, private network, never expose port 6379 to the
+  internet
+- Handle Redis being down: if the cache fails, fall back to the DB
+  instead of crashing the request:
+    try { cached = await redis.get(key); } catch { cached = null; }
+
+
+=====================================================================
+40. WEBSOCKETS
+=====================================================================
+
+WHAT IS IT?
+-----------
+WebSocket is a protocol that opens a PERMANENT two-way connection
+between the browser and the server. Either side can send data at any
+moment, without the client asking first.
+
+HTTP vs WEBSOCKET
+-----------------
+  HTTP: client asks -> server answers -> connection closes.
+        Like sending letters. The server can't speak first.
+  WebSocket: connection stays open, both sides talk any time.
+        Like a phone call.
+
+WHEN TO USE
+-----------
+- Live chat
+- Live notifications
+- Live dashboards (stock prices, live scores)
+- Multiplayer games, collaborative editing
+- Live results / draw announcements (think: lottery draw results pushed
+  to all players the second they happen, wallet balance updates)
+
+When NOT to use: normal CRUD requests. Use plain HTTP for that.
+Simpler alternatives for one-way updates: Server-Sent Events (SSE) or
+polling.
+
+HOW IT STARTS
+-------------
+The client makes an HTTP request asking to "upgrade" to WebSocket. If the
+server agrees, the connection switches protocols and stays open.
+
+LIBRARIES
+---------
+  ws          minimal, standards-based WebSocket library
+  Socket.IO   feature-rich: rooms, automatic reconnection, fallbacks,
+              events with names, acknowledgements. Easiest for learning
+              and real apps. (Its client must be Socket.IO, not a plain
+              browser WebSocket.)
+
+We use Socket.IO below.
+
+INSTALL
+-------
+  npm install socket.io
+  (client side:  npm install socket.io-client)
+
+SERVER SETUP (works together with Express)
+------------------------------------------
+  // src/index.js
+  import express from "express";
+  import { createServer } from "node:http";
+  import { Server } from "socket.io";
+
+  const app = express();
+  const httpServer = createServer(app);      // wrap Express in an HTTP server
+
+  const io = new Server(httpServer, {
+    cors: { origin: process.env.FRONTEND_URL, credentials: true },
+  });
+
+  io.on("connection", (socket) => {
+    console.log("User connected:", socket.id);
+
+    socket.on("disconnect", () => {
+      console.log("User disconnected:", socket.id);
+    });
+  });
+
+  httpServer.listen(3000, () => console.log("Server on 3000"));
+
+  IMPORTANT: use httpServer.listen(), NOT app.listen(), otherwise
+  Socket.IO will not work.
+
+CORE IDEA: EVENTS
+-----------------
+You send named messages (events) with data, and listen for events.
+
+  socket.emit("event", data)      send to THIS client
+  socket.on("event", handler)     listen for an event
+  io.emit("event", data)          send to ALL connected clients
+  socket.broadcast.emit(...)      send to everyone EXCEPT this client
+  io.to(room).emit(...)           send to everyone in a ROOM
+  socket.join(room)               add this client to a room
+
+SIMPLE CHAT EXAMPLE
+-------------------
+Server:
+  io.on("connection", (socket) => {
+    socket.on("chat:message", (text) => {
+      if (typeof text !== "string" || text.length > 500) return;   // validate!
+      io.emit("chat:message", { id: socket.id, text, time: Date.now() });
+    });
+  });
+
+Browser / client:
+  import { io } from "socket.io-client";
+
+  const socket = io("http://localhost:3000");
+
+  socket.on("connect", () => console.log("Connected:", socket.id));
+
+  socket.on("chat:message", (msg) => {
+    console.log("New message:", msg);
+  });
+
+  socket.emit("chat:message", "Hello everyone!");
+
+ROOMS (group the clients)
+-------------------------
+A room is a named group: a chat room, a game table, one user's private
+channel.
+
+  io.on("connection", (socket) => {
+    socket.on("room:join", (roomId) => {
+      socket.join(roomId);
+      socket.to(roomId).emit("room:user-joined", socket.id);
+    });
+
+    socket.on("room:message", ({ roomId, text }) => {
+      io.to(roomId).emit("room:message", { from: socket.id, text });
+    });
+  });
+
+AUTHENTICATION FOR WEBSOCKETS
+-----------------------------
+Don't let anonymous users connect. Reuse your JWT. The client sends the
+token when connecting; a Socket.IO middleware verifies it.
+
+Client:
+  const socket = io("http://localhost:3000", {
+    auth: { token: accessToken },
+  });
+
+Server:
+  import jwt from "jsonwebtoken";
+
+  io.use((socket, next) => {
+    try {
+      const token = socket.handshake.auth?.token;
+      if (!token) return next(new Error("Unauthorized"));
+
+      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      socket.user = { id: decoded.userId, role: decoded.role };
+      next();
+    } catch {
+      next(new Error("Unauthorized"));
+    }
+  });
+
+  io.on("connection", (socket) => {
+    // private room per user, so you can message one specific user
+    socket.join(`user:${socket.user.id}`);
+  });
+
+SENDING EVENTS FROM YOUR NORMAL API ROUTES
+------------------------------------------
+Real-time events are usually triggered by normal HTTP actions. Make io
+available to your routes, then emit after the database change.
+
+  app.set("io", io);        // in index.js
+
+  // in a controller
+  export const createOrder = async (req, res) => {
+    const order = await placeOrder(req.user.id, req.body.items);
+
+    const io = req.app.get("io");
+    io.to(`user:${req.user.id}`).emit("order:created", order);   // notify this user
+    io.to("admins").emit("order:new", { id: order.id });         // notify admins
+
+    res.status(201).json({ success: true, data: order });
+  };
+
+BUSINESS RULE: Always check permissions on the server. A client could
+emit any event name with any data. Validate every incoming payload and
+check that the user may do that action in that room.
+
+SCALING WEBSOCKETS (important)
+------------------------------
+Each WebSocket connection lives on ONE server. With several servers:
+  - A user on server A won't receive an io.emit() made on server B.
+    Fix: use the Socket.IO Redis adapter (@socket.io/redis-adapter), which
+    uses Redis Pub/Sub to share events between all servers.
+  - The load balancer must support WebSockets (Nginx needs the Upgrade
+    headers), and with Socket.IO's HTTP long-polling fallback you need
+    sticky sessions (or force WebSocket-only transport).
+
+  Nginx WebSocket headers:
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+
+  Redis adapter (sketch):
+    import { createAdapter } from "@socket.io/redis-adapter";
+    const pubClient = redis.duplicate();
+    const subClient = redis.duplicate();
+    await Promise.all([pubClient.connect(), subClient.connect()]);
+    io.adapter(createAdapter(pubClient, subClient));
+
+WEBSOCKET BEST PRACTICES
+------------------------
+- Authenticate on connect (JWT) and authorize every event
+- Validate every incoming message (type, size)
+- Rate-limit events per socket to stop spam
+- Handle disconnect/reconnect on the client (Socket.IO does it
+  automatically)
+- Namespace event names: "chat:message", "order:created"
+- Don't send huge payloads; send ids/small updates
+- Clean up listeners to avoid memory leaks
+- Remember connections use memory; plan capacity
+
+PLAIN "ws" LIBRARY (for comparison, very short)
+-----------------------------------------------
+  import { WebSocketServer } from "ws";
+  const wss = new WebSocketServer({ port: 8080 });
+
+  wss.on("connection", (ws) => {
+    ws.on("message", (data) => ws.send(`Echo: ${data}`));
+  });
+
+  // browser (no library needed)
+  const ws = new WebSocket("ws://localhost:8080");
+  ws.onmessage = (e) => console.log(e.data);
+  ws.onopen = () => ws.send("hi");
+
+Use wss:// (secure WebSocket) in production, just like https://.
+
+
+=====================================================================
+SECTION 6 - QUICK REVISION CHEAT SHEET
+=====================================================================
+
+Deployment    Push code -> set env vars -> migrate deploy -> start.
+              PORT from env, /health route, NODE_ENV=production, HTTPS,
+              process manager (PM2) or container, Nginx reverse proxy,
+              graceful shutdown, CI/CD with GitHub Actions.
+Docker        Dockerfile builds an image; container runs it. Copy
+              package files first (cache), .dockerignore, no secrets in
+              the image. docker compose runs api + db + redis; services
+              reach each other by service name.
+Security      helmet, restricted CORS, rate limiting, body size limit,
+              parameterized queries (no raw string SQL), validate input,
+              secrets in env, npm audit, never leak stack traces, check
+              ownership on every endpoint (IDOR), HTTPS.
+Performance   Measure first. Indexes, fix N+1, select fewer fields,
+              paginate, cache, compress, never block the event loop,
+              background jobs, load test (autocannon).
+Scaling       Vertical vs horizontal. Make the app stateless (JWT, S3,
+              Redis). PM2 cluster / containers + load balancer. The DB
+              is the usual bottleneck: indexes, cache, replicas.
+Redis         In-memory key-value store: SET/GET/EXPIRE/INCR. Use for
+              caching (cache-aside + TTL), rate limits, OTPs, sessions,
+              leaderboards, pub/sub, BullMQ queues.
+WebSockets    Persistent two-way connection. Socket.IO: emit/on, rooms,
+              JWT auth in io.use(). Use httpServer.listen(). Redis
+              adapter + WebSocket-friendly load balancer to scale.
+
+
+=====================================================================
+PRACTICE EXERCISES
+=====================================================================
+ 1. Add a /health route, read PORT from the environment, and add a
+    config.js that fails if DATABASE_URL or JWT_SECRET is missing.
+ 2. Write a Dockerfile and .dockerignore for your API. Build it and run
+    it with docker run and --env-file.
+ 3. Write a docker-compose.yml with api + postgres + redis and start
+    everything with one command.
+ 4. Deploy the API and a managed Postgres to Render or Railway. Run
+    prisma migrate deploy on start and test /health.
+ 5. Add helmet, cors (only your frontend), express-rate-limit (strict on
+    login) and a 100kb JSON limit. Run npm audit.
+ 6. Review your routes for IDOR: can user A read user B's data by changing
+    the id? Fix every place.
+ 7. Create 10,000 fake rows with a seed script, then run EXPLAIN ANALYZE
+    on a filtered query before and after adding an index.
+ 8. Find an N+1 query in your code (a loop with a query inside) and fix
+    it with include.
+ 9. Cache GET /products in Redis for 60 seconds. Delete the cache key
+    when a product is created/updated. Show "source: cache/db" and watch
+    it change.
+10. Load test with autocannon before and after caching. Compare
+    requests/second.
+11. Run the app with pm2 start -i max and watch the processes with
+    pm2 monit.
+12. Build a Socket.IO chat with rooms and JWT authentication. Then emit a
+    "wallet:updated" event to one user from a normal REST route.
+
+
+=====================================================================
+COMMON PROBLEMS AND FIXES
+=====================================================================
+- App works locally but not after deploy
+    Check env vars, PORT usage, "start" script, DATABASE_URL, and that
+    migrations ran.
+- "Can't reach database server at localhost" inside Docker
+    Inside a container "localhost" is the container itself. Use the
+    Compose service name (db) as the host.
+- Prisma errors in Docker (OpenSSL / binary issues)
+    Use a node:*-slim image and install openssl, or check Prisma's docs
+    for your base image.
+- Container exits immediately
+    Run docker logs <container> to see the error (often a missing env
+    variable or a failed migration).
+- Changes not showing in Docker
+    Rebuild: docker compose up --build.
+- CORS error in the browser
+    The origin in cors() must exactly match the frontend URL (scheme +
+    domain + port). With cookies you also need credentials: true on both
+    sides.
+- Rate limiting blocks everybody / all users share one IP
+    Behind a proxy set app.set("trust proxy", 1).
+- Redis "ECONNREFUSED"
+    Redis isn't running or REDIS_URL is wrong. In Compose use
+    redis://redis:6379.
+- Cached data is stale
+    Add invalidation (redis.del on writes) or a shorter TTL.
+- Socket.IO client can't connect
+    You used app.listen instead of httpServer.listen, CORS isn't
+    configured for Socket.IO, or the proxy lacks the Upgrade headers.
+- WebSocket messages missing with multiple servers
+    Add the Redis adapter and sticky sessions/WebSocket-only transport.
+- Server becomes slow with many users while CPU is at 100% on one core
+    A single Node process uses one core. Use PM2 cluster / more
+    containers, and look for blocking synchronous code.
+
+
+=====================================================================
+CONGRATULATIONS - YOU FINISHED THE ROADMAP!
+=====================================================================
+You have now covered the whole backend path:
+  Node.js -> Express -> PostgreSQL + Prisma -> Auth -> Practical API
+  features -> Production.
+
+SUGGESTED NEXT STEPS
+--------------------
+1. Build a complete project that uses everything, for example:
+   "Mini Wallet / Ticket Store API":
+     - register/login with JWT + roles (USER, ADMIN)
+     - wallet with transactions (deposit, purchase) using Prisma
+       transactions
+     - admin endpoints with pagination, search and sorting
+     - Redis caching and rate limiting
+     - Socket.IO event for live updates
+     - Dockerized and deployed
+2. Learn TypeScript for your backend (Prisma already generates types).
+3. Add automated tests: Vitest or Jest + Supertest for API tests.
+4. Add API documentation with Swagger/OpenAPI.
+5. Learn structured logging (pino), monitoring (Sentry) and background
+   jobs (BullMQ).
+6. Study system design basics; they pair well with this knowledge for
+   interviews.
+7. Connect your backend to your Next.js frontend.
+
+Practice by building is the fastest way to learn. Good luck!
+=====================================================================
