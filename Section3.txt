@@ -1,0 +1,935 @@
+=====================================================================
+ NODE.JS ROADMAP - SECTION 3: DATABASE (PostgreSQL + Prisma)
+=====================================================================
+
+Topics covered:
+  19. PostgreSQL
+  20. SQL Basics
+  21. Prisma ORM
+  22. CRUD APIs
+
+In Section 2 you stored data in a JavaScript array. When the server
+restarts, that data is gone. In this section you will store data in a
+real database so it survives restarts, scales, and can be queried fast.
+
+
+=====================================================================
+19. POSTGRESQL
+=====================================================================
+
+WHAT IS A DATABASE?
+-------------------
+A database is organized storage for your application's data. It is
+safe (survives restarts), fast (indexes), and multi-user.
+
+ANALOGY
+-------
+An array in memory is a whiteboard: wiped when you leave the room.
+A database is a filing cabinet in a locked office: permanent, organized,
+and many people can use it at once.
+
+WHAT IS POSTGRESQL?
+-------------------
+PostgreSQL (often "Postgres") is a free, open-source RELATIONAL
+database. Data is stored in TABLES made of ROWS and COLUMNS, like a
+spreadsheet, and tables can be linked to each other.
+
+  Table: users
+  +----+--------+-------------------+-----+
+  | id | name   | email             | age |
+  +----+--------+-------------------+-----+
+  | 1  | Amit   | amit@example.com  | 25  |
+  | 2  | Riya   | riya@example.com  | 23  |
+  +----+--------+-------------------+-----+
+
+  Table  = a collection of one kind of thing (users, orders)
+  Row    = one record (one user)
+  Column = one property (name, email)
+
+WHY POSTGRESQL?
+---------------
+- Very reliable and widely used in production
+- Strong data integrity (rules, constraints, transactions)
+- Handles complex queries and joins well
+- Supports JSON columns, full-text search, and much more
+- Free, with great tooling and hosting options
+
+SQL vs NoSQL (quick idea)
+-------------------------
+  SQL (Postgres, MySQL)       NoSQL (MongoDB)
+  - Fixed structure (schema)  - Flexible structure
+  - Tables with relations     - Documents (JSON-like)
+  - Great for related data    - Great for fast-changing shape
+For most business apps (users, orders, payments) Postgres is a safe,
+excellent default.
+
+HOW YOUR APP TALKS TO POSTGRES
+------------------------------
+  Express app  --(Prisma / SQL)-->  PostgreSQL server  -->  disk
+
+Postgres runs as a separate server program, listening on port 5432 by
+default. Your Node app connects to it with a CONNECTION STRING:
+
+  postgresql://USER:PASSWORD@HOST:PORT/DATABASE
+  postgresql://postgres:mypassword@localhost:5432/myapp
+
+INSTALLING POSTGRES (choose one)
+--------------------------------
+1) Installer from postgresql.org (Windows / macOS / Linux)
+2) Docker (easy, nothing installed on your machine):
+     docker run --name my-postgres \
+       -e POSTGRES_PASSWORD=mypassword \
+       -e POSTGRES_DB=myapp \
+       -p 5432:5432 -d postgres
+3) A free hosted database (Neon, Supabase, Prisma Postgres, etc.)
+   - you simply get a connection string.
+
+TRYING IT FROM THE TERMINAL (psql)
+----------------------------------
+  psql -U postgres -h localhost -d myapp
+
+Useful psql commands (they start with a backslash):
+  \l              list databases
+  \c myapp        connect to a database
+  \dt             list tables
+  \d users        describe the "users" table
+  \q              quit
+
+GUI tools (optional but helpful): pgAdmin, DBeaver, TablePlus.
+Prisma also gives you Prisma Studio (see Topic 21).
+
+COMMON POSTGRES DATA TYPES
+--------------------------
+  INTEGER / SERIAL     whole numbers (SERIAL = auto-increment id)
+  BIGINT               very large whole numbers
+  NUMERIC(10,2)        exact decimals (use for money)
+  TEXT / VARCHAR(n)    text
+  BOOLEAN              true / false
+  TIMESTAMP            date and time (TIMESTAMPTZ includes timezone)
+  DATE                 date only
+  UUID                 unique id like 3f2b8c1e-...
+  JSONB                JSON data you can query
+
+Tip: never store money in floating-point (FLOAT). Use NUMERIC/DECIMAL,
+or store the smallest unit as an integer (cents/paise).
+
+
+=====================================================================
+20. SQL BASICS
+=====================================================================
+
+WHAT IS SQL?
+------------
+SQL (Structured Query Language) is the language used to talk to a
+relational database: create tables, insert, read, update, delete.
+Even if you use Prisma, knowing SQL helps you understand what happens
+underneath and helps in interviews.
+
+Rules: keywords are usually written in UPPERCASE (not required),
+statements end with a semicolon ;
+
+1) CREATE TABLE
+---------------
+  CREATE TABLE users (
+    id         SERIAL PRIMARY KEY,
+    name       VARCHAR(100) NOT NULL,
+    email      VARCHAR(255) UNIQUE NOT NULL,
+    age        INTEGER,
+    is_active  BOOLEAN DEFAULT true,
+    created_at TIMESTAMP DEFAULT NOW()
+  );
+
+CONSTRAINTS (rules that protect your data)
+  PRIMARY KEY  unique id for each row, cannot be empty
+  NOT NULL     value is required
+  UNIQUE       no two rows may have the same value (e.g. email)
+  DEFAULT      value used when none is given
+  CHECK        custom rule, e.g. CHECK (age >= 0)
+  FOREIGN KEY  links to a row in another table (see JOINs)
+
+2) INSERT  (Create)
+-------------------
+  INSERT INTO users (name, email, age)
+  VALUES ('Amit', 'amit@example.com', 25);
+
+  -- several rows at once
+  INSERT INTO users (name, email, age) VALUES
+    ('Riya', 'riya@example.com', 23),
+    ('Karan', 'karan@example.com', 30);
+
+3) SELECT  (Read)
+-----------------
+  SELECT * FROM users;                       -- all columns, all rows
+  SELECT name, email FROM users;             -- chosen columns
+
+WHERE (filter rows)
+  SELECT * FROM users WHERE age > 24;
+  SELECT * FROM users WHERE email = 'amit@example.com';
+  SELECT * FROM users WHERE age >= 20 AND is_active = true;
+  SELECT * FROM users WHERE age < 20 OR age > 60;
+  SELECT * FROM users WHERE id IN (1, 3, 5);
+  SELECT * FROM users WHERE age BETWEEN 20 AND 30;
+  SELECT * FROM users WHERE name LIKE 'A%';      -- starts with A
+  SELECT * FROM users WHERE name ILIKE '%am%';   -- contains "am", case-insensitive
+  SELECT * FROM users WHERE age IS NULL;         -- use IS NULL, not = NULL
+
+ORDER BY (sort)
+  SELECT * FROM users ORDER BY age ASC;      -- smallest first
+  SELECT * FROM users ORDER BY age DESC;     -- largest first
+  SELECT * FROM users ORDER BY name, age DESC;
+
+LIMIT and OFFSET (pagination - used again in Section 5)
+  SELECT * FROM users ORDER BY id LIMIT 10;            -- first 10
+  SELECT * FROM users ORDER BY id LIMIT 10 OFFSET 20;  -- page 3
+
+DISTINCT (remove duplicates)
+  SELECT DISTINCT age FROM users;
+
+4) UPDATE
+---------
+  UPDATE users SET age = 26 WHERE id = 1;
+  UPDATE users SET name = 'Amit K', age = 27 WHERE email = 'amit@example.com';
+
+  !! ALWAYS use WHERE. Without it EVERY row is updated. !!
+
+5) DELETE
+---------
+  DELETE FROM users WHERE id = 3;
+
+  !! ALWAYS use WHERE. Without it EVERY row is deleted. !!
+
+  Tip: while learning, run a SELECT with the same WHERE first to see
+  which rows will be affected.
+
+6) AGGREGATE FUNCTIONS
+----------------------
+  SELECT COUNT(*) FROM users;
+  SELECT AVG(age) FROM users;
+  SELECT MIN(age), MAX(age), SUM(age) FROM users;
+
+GROUP BY (summaries per group)
+  SELECT is_active, COUNT(*) FROM users GROUP BY is_active;
+
+HAVING (filter groups; WHERE filters rows, HAVING filters groups)
+  SELECT age, COUNT(*) FROM users GROUP BY age HAVING COUNT(*) > 1;
+
+7) RELATIONSHIPS AND FOREIGN KEYS
+---------------------------------
+Real apps have related data: a user has many posts.
+
+  CREATE TABLE posts (
+    id         SERIAL PRIMARY KEY,
+    title      VARCHAR(200) NOT NULL,
+    content    TEXT,
+    author_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TIMESTAMP DEFAULT NOW()
+  );
+
+  author_id is a FOREIGN KEY pointing to users.id.
+  ON DELETE CASCADE: deleting a user also deletes their posts.
+
+  Relationship types:
+    One-to-Many   one user -> many posts        (most common)
+    One-to-One    one user -> one profile
+    Many-to-Many  students <-> courses (needs a third "join" table)
+
+8) JOINS  (combine rows from two tables)
+----------------------------------------
+  -- Each post with its author's name
+  SELECT posts.id, posts.title, users.name AS author
+  FROM posts
+  INNER JOIN users ON posts.author_id = users.id;
+
+  INNER JOIN  only rows that match in both tables
+  LEFT JOIN   all rows from the left table, even with no match
+
+  -- All users, even those with zero posts
+  SELECT users.name, COUNT(posts.id) AS post_count
+  FROM users
+  LEFT JOIN posts ON posts.author_id = users.id
+  GROUP BY users.name;
+
+9) INDEXES (speed)
+------------------
+An index is like the index at the back of a book: it lets Postgres find
+rows without scanning the whole table.
+  CREATE INDEX idx_posts_author ON posts(author_id);
+Primary keys and UNIQUE columns get indexes automatically. Add indexes
+on columns you filter or join on a lot. Too many indexes slow down writes.
+
+10) TRANSACTIONS (preview - covered fully in Section 5)
+-------------------------------------------------------
+Run several statements as ONE unit: all succeed or none do.
+  BEGIN;
+  UPDATE accounts SET balance = balance - 500 WHERE id = 1;
+  UPDATE accounts SET balance = balance + 500 WHERE id = 2;
+  COMMIT;     -- or ROLLBACK; to undo everything
+
+SQL INJECTION WARNING
+---------------------
+Never build SQL by gluing user input into a string:
+  BAD : `SELECT * FROM users WHERE email = '${req.body.email}'`
+A user could send  ' OR '1'='1  and read all your data.
+Use parameterized queries or an ORM like Prisma, which does this
+safely for you.
+
+SQL QUICK REFERENCE
+-------------------
+  Create data   INSERT INTO ... VALUES ...
+  Read data     SELECT ... FROM ... WHERE ... ORDER BY ... LIMIT ...
+  Update data   UPDATE ... SET ... WHERE ...
+  Delete data   DELETE FROM ... WHERE ...
+  Combine       JOIN ... ON ...
+  Summaries     COUNT / SUM / AVG + GROUP BY
+
+
+=====================================================================
+21. PRISMA ORM
+=====================================================================
+
+WHAT IS AN ORM?
+---------------
+ORM = Object-Relational Mapper. It lets you work with database tables
+using JavaScript/TypeScript objects and methods, instead of writing raw
+SQL strings.
+
+ANALOGY
+-------
+SQL is speaking the database's own language. An ORM is a translator:
+you say "find all users older than 24" in JavaScript and it speaks
+fluent SQL to the database for you.
+
+  Without Prisma:  db.query("SELECT * FROM users WHERE age > $1", [24])
+  With Prisma:     prisma.user.findMany({ where: { age: { gt: 24 } } })
+
+WHY PRISMA?
+-----------
+- One readable schema file describes your whole database
+- Auto-generated, type-safe client (great autocomplete in VS Code)
+- Built-in migrations (safe, versioned database changes)
+- Prisma Studio: a visual browser for your data
+- Protects against SQL injection by default
+
+!! VERSION NOTE (important) !!
+------------------------------
+Prisma changes quickly. At the time of writing:
+  - Prisma 7 is stable. Setup differs from older tutorials/videos:
+      * generator provider is "prisma-client" with a required "output"
+      * the database URL lives in prisma.config.ts (not schema.prisma)
+      * PrismaClient needs a driver adapter (@prisma/adapter-pg)
+      * .env is no longer auto-loaded (you import "dotenv/config")
+  - Prisma 8 is a release candidate with a different setup flow.
+If something in an older YouTube tutorial does not match, check the
+version and the official docs at prisma.io/docs. This file uses the
+Prisma 7 style.
+
+--------------------------------------------------------------------
+STEP-BY-STEP SETUP (Prisma 7 + PostgreSQL + Express)
+--------------------------------------------------------------------
+
+Step 1: Project and ES modules
+  mkdir express-prisma
+  cd express-prisma
+  npm init -y
+
+  In package.json add:  "type": "module"
+  (This means you use  import ... from ...  instead of require().
+   From here on, examples use import syntax.)
+
+Step 2: Install packages
+  npm install express
+  npm install prisma tsx @types/pg --save-dev
+  npm install @prisma/client @prisma/adapter-pg pg dotenv
+
+  What each does:
+    prisma              CLI (init, migrate, generate, studio)
+    @prisma/client      the query library you use in code
+    @prisma/adapter-pg  connects Prisma Client to Postgres (via "pg")
+    pg                  the Postgres driver for Node
+    dotenv              loads variables from the .env file
+    tsx                 runs the generated TypeScript client in Node
+                        (Prisma 7's generated client is TypeScript)
+
+Step 3: Initialize Prisma
+  npx prisma init --datasource-provider postgresql --output ../generated/prisma
+
+  This creates:
+    prisma/schema.prisma    your models
+    prisma.config.ts        Prisma CLI configuration
+    .env                    DATABASE_URL
+
+Step 4: Set your connection string in .env
+  DATABASE_URL="postgresql://postgres:mypassword@localhost:5432/myapp?schema=public"
+
+  Add .env to .gitignore - never commit passwords!
+
+Step 5: Check prisma.config.ts (should look like this)
+  import "dotenv/config";
+  import { defineConfig, env } from "prisma/config";
+
+  export default defineConfig({
+    schema: "prisma/schema.prisma",
+    datasource: {
+      url: env("DATABASE_URL"),
+    },
+  });
+
+Step 6: Define your models in prisma/schema.prisma
+  generator client {
+    provider = "prisma-client"
+    output   = "../generated/prisma"
+  }
+
+  datasource db {
+    provider = "postgresql"
+  }
+
+  model User {
+    id        Int      @id @default(autoincrement())
+    name      String
+    email     String   @unique
+    age       Int?
+    isActive  Boolean  @default(true)
+    createdAt DateTime @default(now())
+    posts     Post[]
+  }
+
+  model Post {
+    id        Int      @id @default(autoincrement())
+    title     String
+    content   String?
+    published Boolean  @default(false)
+    createdAt DateTime @default(now())
+    author    User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+    authorId  Int
+  }
+
+Step 7: Create the tables (migration)
+  npx prisma migrate dev --name init
+
+  This (1) creates a SQL migration file in prisma/migrations/,
+  (2) runs it on your database, and (3) generates the client.
+  Whenever you change schema.prisma, run migrate dev again with a new
+  name, e.g.  npx prisma migrate dev --name add_phone_to_user
+
+Step 8: Generate the client (if needed)
+  npx prisma generate
+  (Run it after changing the schema if you didn't run migrate dev.
+   Prisma 7 does not generate automatically in some flows, so if your
+   types look outdated, run this.)
+
+Step 9: Create a reusable Prisma Client file
+  // src/prisma.js
+  import "dotenv/config";
+  import { PrismaPg } from "@prisma/adapter-pg";
+  import { PrismaClient } from "../generated/prisma/client";
+
+  const adapter = new PrismaPg({
+    connectionString: process.env.DATABASE_URL,
+  });
+
+  export const prisma = new PrismaClient({ adapter });
+
+  Create it ONCE and import it everywhere. Do not create a new
+  PrismaClient inside every route - it opens too many connections.
+
+Step 10: Run your app with tsx
+  npx tsx src/index.js
+  (or add a script in package.json:  "dev": "tsx watch src/index.js")
+
+Step 11: Open Prisma Studio (visual data browser)
+  npx prisma studio
+  A browser tab opens where you can view and edit rows.
+
+READING THE SCHEMA
+------------------
+  model User { ... }        -> becomes the "User" table
+  Int, String, Boolean, DateTime, Float, Decimal, Json   -> column types
+  String?                   -> the "?" means optional (can be NULL)
+  Post[]                    -> a list: one user has many posts
+
+  ATTRIBUTES (the @ symbols):
+    @id                     primary key
+    @default(autoincrement())  1, 2, 3, ...
+    @default(now())         current time
+    @default(uuid())        random unique id
+    @unique                 no duplicates
+    @updatedAt              auto-updated on every change
+    @@index([authorId])     create an index
+    @map("table_name")      use a different name in the database
+
+  RELATION:
+    author   User @relation(fields: [authorId], references: [id])
+    authorId Int
+    -> authorId is the real column (foreign key); "author" is a virtual
+       field that lets you load the related user.
+
+PRISMA CLIENT: ALL THE BASIC QUERIES
+------------------------------------
+(All are async - use await.)
+
+CREATE
+  const user = await prisma.user.create({
+    data: { name: "Amit", email: "amit@example.com", age: 25 },
+  });
+
+  await prisma.user.createMany({
+    data: [
+      { name: "Riya", email: "riya@example.com" },
+      { name: "Karan", email: "karan@example.com" },
+    ],
+  });
+
+READ
+  const all = await prisma.user.findMany();
+
+  const one = await prisma.user.findUnique({ where: { id: 1 } });
+  // returns null if not found. findUnique works on @id / @unique fields.
+
+  const byEmail = await prisma.user.findUnique({
+    where: { email: "amit@example.com" },
+  });
+
+  const first = await prisma.user.findFirst({ where: { age: { gt: 20 } } });
+
+FILTER (where)
+  await prisma.user.findMany({
+    where: {
+      age: { gte: 18, lte: 30 },          // >= 18 and <= 30
+      name: { contains: "am", mode: "insensitive" },
+      isActive: true,
+    },
+  });
+
+  Operators: equals, not, in, notIn, lt, lte, gt, gte,
+             contains, startsWith, endsWith
+  Combine:   AND: [ ... ], OR: [ ... ], NOT: { ... }
+
+  await prisma.user.findMany({
+    where: { OR: [{ age: { lt: 20 } }, { age: { gt: 60 } }] },
+  });
+
+SORT, LIMIT, SKIP (pagination)
+  await prisma.user.findMany({
+    orderBy: { createdAt: "desc" },
+    take: 10,        // LIMIT 10
+    skip: 20,        // OFFSET 20
+  });
+
+SELECT ONLY SOME FIELDS
+  await prisma.user.findMany({
+    select: { id: true, name: true },
+  });
+
+UPDATE
+  const updated = await prisma.user.update({
+    where: { id: 1 },
+    data: { age: 26 },
+  });
+  // throws an error (code P2025) if the record doesn't exist
+
+  await prisma.user.updateMany({
+    where: { isActive: false },
+    data: { isActive: true },
+  });
+
+  // Update or insert
+  await prisma.user.upsert({
+    where: { email: "amit@example.com" },
+    update: { age: 27 },
+    create: { name: "Amit", email: "amit@example.com", age: 27 },
+  });
+
+DELETE
+  await prisma.user.delete({ where: { id: 1 } });   // throws P2025 if missing
+  await prisma.user.deleteMany({ where: { isActive: false } });
+
+COUNT
+  const total = await prisma.user.count();
+  const adults = await prisma.user.count({ where: { age: { gte: 18 } } });
+
+RELATIONS
+  // Create a user together with a post
+  await prisma.user.create({
+    data: {
+      name: "Riya",
+      email: "riya@example.com",
+      posts: { create: [{ title: "My first post" }] },
+    },
+  });
+
+  // Create a post for an existing user
+  await prisma.post.create({
+    data: { title: "Hello", authorId: 1 },
+  });
+
+  // Load a user WITH their posts (like a JOIN)
+  const userWithPosts = await prisma.user.findUnique({
+    where: { id: 1 },
+    include: { posts: true },
+  });
+
+  // Load posts with their author's name only
+  await prisma.post.findMany({
+    include: { author: { select: { name: true } } },
+  });
+
+  include  = bring related records
+  select   = choose exact fields
+  (Use one or the other at the same level, not both.)
+
+COMMON PRISMA ERROR CODES
+-------------------------
+  P2002  Unique constraint failed (e.g. email already exists)
+  P2025  Record to update/delete not found
+  P2003  Foreign key constraint failed (e.g. authorId doesn't exist)
+
+USEFUL PRISMA COMMANDS
+----------------------
+  npx prisma init                  start a project
+  npx prisma migrate dev --name x  create + apply a migration (development)
+  npx prisma migrate deploy        apply migrations in production
+  npx prisma generate              regenerate the client
+  npx prisma studio                visual data browser
+  npx prisma db push               quick sync without migration files
+                                   (prototyping only)
+  npx prisma format                tidy the schema file
+  npx prisma migrate reset         WIPES the database and re-applies
+                                   migrations (development only!)
+
+
+=====================================================================
+22. CRUD APIs
+=====================================================================
+
+WHAT IS CRUD?
+-------------
+The four basic things you do with data:
+
+  C - Create    POST     /users
+  R - Read      GET      /users, /users/:id
+  U - Update    PUT or PATCH  /users/:id
+  D - Delete    DELETE   /users/:id
+
+A CRUD API exposes these operations over HTTP so a frontend (like your
+Next.js app) can manage data. This is the core of most backend jobs.
+
+REST NAMING CONVENTIONS
+-----------------------
+- Use NOUNS in plural, not verbs:  /users  (not /getUsers)
+- The HTTP method says the action
+- Return proper status codes
+
+  Action        Method   URL           Success status
+  ------------  -------  ------------  --------------
+  List all      GET      /users        200
+  Get one       GET      /users/:id    200 (404 if missing)
+  Create        POST     /users        201
+  Replace/Edit  PUT      /users/:id    200
+  Partial edit  PATCH    /users/:id    200
+  Delete        DELETE   /users/:id    204 (or 200 with message)
+
+PROJECT STRUCTURE
+-----------------
+  express-prisma/
+  |-- prisma/
+  |     |-- schema.prisma
+  |     |-- migrations/
+  |-- generated/prisma/        (created by Prisma)
+  |-- src/
+  |     |-- index.js           (app setup + server start)
+  |     |-- prisma.js          (Prisma Client instance)
+  |     |-- routes/
+  |     |     |-- users.js
+  |     |-- controllers/
+  |     |     |-- userController.js
+  |     |-- middleware/
+  |           |-- errorHandler.js
+  |-- prisma.config.ts
+  |-- .env
+  |-- package.json
+
+(Routes decide the URL, controllers hold the logic, Prisma talks to
+the database. Splitting like this keeps code easy to read and test.)
+
+--- src/prisma.js ---  (from Topic 21, Step 9)
+  import "dotenv/config";
+  import { PrismaPg } from "@prisma/adapter-pg";
+  import { PrismaClient } from "../generated/prisma/client";
+
+  const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL });
+  export const prisma = new PrismaClient({ adapter });
+
+--- src/controllers/userController.js ---
+  import { prisma } from "../prisma.js";
+
+  // READ ALL  - GET /users
+  export const getUsers = async (req, res) => {
+    const users = await prisma.user.findMany({
+      orderBy: { createdAt: "desc" },
+    });
+    res.json({ success: true, data: users });
+  };
+
+  // READ ONE  - GET /users/:id
+  export const getUserById = async (req, res) => {
+    const id = Number(req.params.id);
+    if (Number.isNaN(id)) {
+      return res.status(400).json({ success: false, message: "Invalid id" });
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id },
+      include: { posts: true },
+    });
+
+    if (!user) {
+      return res.status(404).json({ success: false, message: "User not found" });
+    }
+    res.json({ success: true, data: user });
+  };
+
+  // CREATE    - POST /users
+  export const createUser = async (req, res) => {
+    const { name, email, age } = req.body;
+
+    if (!name || !email) {
+      return res
+        .status(400)
+        .json({ success: false, message: "name and email are required" });
+    }
+
+    const user = await prisma.user.create({
+      data: { name, email, age },
+    });
+    res.status(201).json({ success: true, data: user });
+  };
+
+  // UPDATE    - PATCH /users/:id
+  export const updateUser = async (req, res) => {
+    const id = Number(req.params.id);
+    const { name, email, age } = req.body;
+
+    const user = await prisma.user.update({
+      where: { id },
+      data: { name, email, age },   // undefined fields are ignored by Prisma
+    });
+    res.json({ success: true, data: user });
+  };
+
+  // DELETE    - DELETE /users/:id
+  export const deleteUser = async (req, res) => {
+    const id = Number(req.params.id);
+    await prisma.user.delete({ where: { id } });
+    res.sendStatus(204);
+  };
+
+--- src/routes/users.js ---
+  import { Router } from "express";
+  import {
+    getUsers,
+    getUserById,
+    createUser,
+    updateUser,
+    deleteUser,
+  } from "../controllers/userController.js";
+
+  const router = Router();
+
+  router.get("/", getUsers);
+  router.get("/:id", getUserById);
+  router.post("/", createUser);
+  router.patch("/:id", updateUser);
+  router.delete("/:id", deleteUser);
+
+  export default router;
+
+--- src/middleware/errorHandler.js ---
+  // Turns Prisma errors into friendly HTTP responses.
+  export const errorHandler = (err, req, res, next) => {
+    console.error(err);
+
+    if (err.code === "P2002") {
+      return res
+        .status(409)
+        .json({ success: false, message: "A record with this value already exists" });
+    }
+    if (err.code === "P2025") {
+      return res
+        .status(404)
+        .json({ success: false, message: "Record not found" });
+    }
+    if (err.code === "P2003") {
+      return res
+        .status(400)
+        .json({ success: false, message: "Related record does not exist" });
+    }
+
+    res.status(err.statusCode || 500).json({
+      success: false,
+      message: "Internal Server Error",
+    });
+  };
+
+--- src/index.js ---
+  import "dotenv/config";
+  import express from "express";
+  import userRoutes from "./routes/users.js";
+  import { errorHandler } from "./middleware/errorHandler.js";
+
+  const app = express();
+
+  app.use(express.json());
+
+  app.get("/", (req, res) => res.send("API is running"));
+  app.use("/users", userRoutes);
+
+  // 404 for unknown routes
+  app.use((req, res) => {
+    res.status(404).json({ success: false, message: "Route not found" });
+  });
+
+  // global error handler - always last
+  app.use(errorHandler);
+
+  const PORT = process.env.PORT || 3000;
+  app.listen(PORT, () => console.log(`Server on http://localhost:${PORT}`));
+
+IMPORTANT NOTE ABOUT ASYNC ERRORS
+---------------------------------
+In Section 2 you learned that Express 4 does not catch errors from
+async handlers by itself, while Express 5 does. Check your version:
+  npm list express
+- Express 5: the code above works as written (rejected promises go to
+  your error handler).
+- Express 4: wrap handlers with the asyncHandler helper from Section 2:
+    router.get("/", asyncHandler(getUsers));
+
+TESTING THE API (curl)
+----------------------
+  # Create
+  curl -X POST http://localhost:3000/users \
+    -H "Content-Type: application/json" \
+    -d '{"name":"Amit","email":"amit@example.com","age":25}'
+
+  # Read all
+  curl http://localhost:3000/users
+
+  # Read one
+  curl http://localhost:3000/users/1
+
+  # Update
+  curl -X PATCH http://localhost:3000/users/1 \
+    -H "Content-Type: application/json" \
+    -d '{"age":26}'
+
+  # Delete
+  curl -X DELETE http://localhost:3000/users/1
+
+  # Duplicate email -> 409 Conflict
+  (run the Create command twice)
+
+(You can also use Postman, Insomnia, Thunder Client, or the VS Code
+REST Client extension.)
+
+PUT vs PATCH
+------------
+  PUT   replace the WHOLE resource (client sends all fields)
+  PATCH change only the fields sent
+Many APIs just use PATCH for edits. Both are fine; be consistent.
+
+GOOD HABITS FOR CRUD APIs
+-------------------------
+- Validate input before saving (a library like Zod or express-validator
+  comes in Section 5 - for now, check required fields manually)
+- Never return sensitive fields (like passwords) in responses
+- Use the correct status codes: 201 create, 204 delete, 400 bad input,
+  404 missing, 409 duplicate
+- Convert req.params.id to a number when the id is an Int
+- Keep database code out of routes (use controllers)
+- One shared PrismaClient instance
+- Keep secrets in .env, never in Git
+
+DID YOU KNOW? SELECTING SAFE FIELDS
+-----------------------------------
+To hide fields from the response use select:
+  prisma.user.findMany({
+    select: { id: true, name: true, email: true },
+  });
+
+
+=====================================================================
+SECTION 3 - QUICK REVISION CHEAT SHEET
+=====================================================================
+
+PostgreSQL   Relational database: tables, rows, columns. Runs as a
+             server on port 5432. Connect with a DATABASE_URL.
+SQL          INSERT / SELECT / UPDATE / DELETE, WHERE, ORDER BY,
+             LIMIT, JOIN, GROUP BY. Always use WHERE with UPDATE and
+             DELETE. Never glue user input into SQL strings.
+Prisma       schema.prisma defines models -> migrate dev creates tables
+             -> prisma.model.create/findMany/findUnique/update/delete.
+             Use include for relations. One shared client instance.
+             Prisma 7: prisma.config.ts + driver adapter + output path.
+CRUD API     POST create, GET read, PATCH/PUT update, DELETE remove.
+             Routes -> controllers -> Prisma. Map Prisma errors
+             (P2002, P2025) to 409 / 404.
+
+
+=====================================================================
+PRACTICE EXERCISES
+=====================================================================
+
+SQL (use psql or a GUI)
+ 1. Create a "products" table: id, name, price (NUMERIC), stock, created_at.
+ 2. Insert 5 products. Select those with price > 500, sorted by price.
+ 3. Update the stock of one product. Delete one product.
+ 4. Create "categories" and link products with a foreign key. Write a
+    JOIN that lists each product with its category name.
+ 5. Count products per category with GROUP BY.
+
+Prisma
+ 6. Add Product and Category models to schema.prisma and run
+    npx prisma migrate dev --name add_products.
+ 7. Open Prisma Studio and add a few rows by hand.
+ 8. Write a script that uses findMany with where + orderBy + take.
+
+CRUD API
+ 9. Build a full CRUD API for /products (GET, GET/:id, POST, PATCH, DELETE).
+10. Add GET /products?minPrice=100&maxPrice=1000 using req.query.
+11. Return 409 when a duplicate unique value is created and 404 when an
+    id does not exist (use the errorHandler).
+12. Add GET /categories/:id that includes its products.
+
+
+=====================================================================
+COMMON PROBLEMS AND FIXES
+=====================================================================
+- "Can't reach database server"
+    Postgres is not running, or host/port in DATABASE_URL is wrong.
+- "password authentication failed"
+    Wrong username/password in DATABASE_URL.
+- "Environment variable not found: DATABASE_URL"
+    Prisma 7 does not auto-load .env. Make sure prisma.config.ts and
+    your code import "dotenv/config" and .env is in the project root.
+- Cannot find module "../generated/prisma/client"
+    Run  npx prisma generate  and check the "output" path in the schema.
+- Types/fields missing after changing the schema
+    Run  npx prisma migrate dev  (or  npx prisma generate).
+- "Unique constraint failed" (P2002)
+    You inserted a duplicate value in a @unique column.
+- req.body is undefined
+    Missing  app.use(express.json())  before your routes.
+- Running node directly fails on the generated client
+    Run with tsx:  npx tsx src/index.js
+
+
+=====================================================================
+WHAT'S NEXT
+=====================================================================
+Section 4: Authentication, JWT, Password Hashing, Authorization and
+Role Based Access. You will add a password column to User, log users
+in, and protect routes so only the right people can use them.
+
+Ask me to explain Section 4 whenever you are ready.
+=====================================================================
